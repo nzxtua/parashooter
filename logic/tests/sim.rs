@@ -1,0 +1,303 @@
+use exact_game::{Environment, InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
+use parashooter_logic::{
+    BOMBER_EVERY, Chute, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Options, Parashooter, Run, Shot, spawn_trooper};
+
+fn start() -> Sim<Parashooter> {
+    let mut game: Sim<Parashooter> = sim_with_art!(Options {
+        seed: 7,
+        ..Options::default()
+    })
+    .unwrap();
+    game.viewport(400.0, 800.0);
+    game
+}
+
+fn finger(game: &mut Sim<Parashooter>, phase: PointerPhase, x: f32, y: f32) {
+    game.input(InputEvent::Pointer {
+        id: 1,
+        phase,
+        x,
+        y,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 0,
+        at_ms: 0.0,
+        player: 0,
+    });
+}
+
+/// Land Troopers at these places, before the first helicopter arrives.
+fn land(game: &mut Sim<Parashooter>, xs: &[f32]) {
+    for &x in xs {
+        spawn_trooper(game.world_mut(), Vec3::new(x, GROUND_Y + 0.5, 0.0));
+    }
+    game.run(500.0);
+}
+
+fn shots(game: &Sim<Parashooter>) -> u32 {
+    game.world().count::<Shot>(|_| true)
+}
+
+#[test]
+fn three_landed_on_each_side_is_survivable() {
+    let mut game = start();
+    land(&mut game, &[-1.5, -2.5, -3.5, 1.5, 2.5, 3.5]);
+    let run = game.world().resource::<Run>();
+    assert_eq!((run.left, run.right, run.over), (3, 3, false));
+}
+
+#[test]
+fn a_fourth_landed_on_one_side_ends_the_run() {
+    let mut game = start();
+    land(&mut game, &[-1.5, -2.0, -2.5, -3.5]);
+    assert!(game.world().resource::<Run>().over);
+}
+
+#[test]
+fn a_new_seed_starts_a_fresh_run() {
+    use exact_game::Value;
+    let mut game = start();
+    land(&mut game, &[1.5, 2.0, 2.5, 3.5]);
+    game.bind(&[Value::Number(8.0), Value::Bool(false)], None)
+        .unwrap();
+    let run = game.world().resource::<Run>();
+    assert_eq!((run.right, run.over), (0, false));
+}
+
+#[test]
+fn the_turret_fires_only_while_touched() {
+    let mut game = start();
+    game.run(300.0);
+    assert_eq!(shots(&game), 0);
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(300.0);
+    let fired = shots(&game);
+    assert!(fired > 0);
+    finger(&mut game, PointerPhase::Up, 200.0, 100.0);
+    game.run(300.0);
+    assert!(shots(&game) <= fired);
+    game.run(2000.0);
+    assert_eq!(shots(&game), 0, "shots leave the sky");
+}
+
+#[test]
+fn a_shot_at_the_finger_kills_a_trooper_there() {
+    let mut game = start();
+    // (2.5, 10) in the world is (300, 400) on this 400 x 800 screen.
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(700.0);
+    assert_eq!(game.world().resource::<Run>().score, 10);
+}
+
+#[test]
+fn a_helicopter_drops_a_trooper_that_lands() {
+    let mut game = start();
+    game.run(20_000.0);
+    let run = game.world().resource::<Run>();
+    assert!(run.left + run.right > 0);
+}
+
+#[test]
+fn a_shot_destroys_a_helicopter() {
+    let mut game = start();
+    game.world_mut().spawn((
+        Transform::at(0.0, 16.0, 0.0),
+        Heli {
+            drop_x: 3.0,
+            ..Heli::default()
+        },
+    ));
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(700.0);
+    assert_eq!(game.world().resource::<Run>().score, 20);
+}
+
+#[test]
+fn a_parachute_hit_crushes_a_landed_trooper_below() {
+    let mut game = start();
+    land(&mut game, &[3.0]);
+    // The shot at (2.5, 10) meets the parachute's edge, clear of the body.
+    spawn_trooper(game.world_mut(), Vec3::new(3.0, 9.6, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(1500.0);
+    let run = game.world().resource::<Run>();
+    assert_eq!((run.right, run.score), (0, 10 + 30));
+}
+
+#[test]
+fn combo_multiplies_points() {
+    let mut game = start();
+    game.world_mut().resource_mut::<Run>().streak = 3;
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(700.0);
+    assert_eq!(game.world().resource::<Run>().score, 20);
+}
+
+#[test]
+fn a_miss_resets_combo() {
+    let mut game = start();
+    game.world_mut().resource_mut::<Run>().streak = 9;
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 200.0, 100.0);
+    game.run(1500.0);
+    assert_eq!(game.world().resource::<Run>().combo(), 1);
+}
+
+#[test]
+fn holding_fire_through_a_kill_keeps_combo() {
+    let mut game = start();
+    game.world_mut().resource_mut::<Run>().streak = 3;
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(600.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(1500.0);
+    let run = game.world().resource::<Run>();
+    assert_eq!((run.streak, run.score), (4, 20));
+}
+
+#[test]
+fn holding_fire_at_empty_sky_after_a_kill_resets_combo() {
+    let mut game = start();
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(2000.0);
+    assert_eq!(game.world().resource::<Run>().streak, 0);
+}
+
+/// Play on for this long, clearing Landed Troopers so the Run cannot end.
+fn survive(game: &mut Sim<Parashooter>, seconds: f32) {
+    for _ in 0..(seconds * 10.0) as u32 {
+        game.run(100.0);
+        let mut run = game.world_mut().resource_mut::<Run>();
+        (run.left, run.right) = (0, 0);
+    }
+}
+
+fn helis(game: &Sim<Parashooter>) -> Vec<exact_game::Entity> {
+    game.world().query::<&Heli>().iter().map(|(e, _)| e).collect()
+}
+
+#[test]
+fn the_calm_after_a_wave_sends_no_helicopters() {
+    let mut game = start();
+    survive(&mut game, WAVE_S + 0.1);
+    let before = helis(&game);
+    survive(&mut game, CALM_S - 0.2);
+    assert!(helis(&game).iter().all(|e| before.contains(e)));
+    survive(&mut game, 3.0);
+    assert!(helis(&game).iter().any(|e| !before.contains(e)));
+}
+
+#[test]
+fn a_new_wave_brings_a_new_sky() {
+    let mut game = start();
+    game.run(100.0);
+    let sky = |game: &Sim<Parashooter>| game.world().resource::<Environment>().background.unwrap().0;
+    let first = sky(&game);
+    survive(&mut game, WAVE_S + CALM_S);
+    assert_eq!(game.world().resource::<Run>().wave, 2);
+    assert_ne!(sky(&game), first);
+}
+
+/// Fire one burst straight up.
+fn shoot_up(game: &mut Sim<Parashooter>) {
+    finger(game, PointerPhase::Down, 200.0, 100.0);
+    game.run(50.0);
+    finger(game, PointerPhase::Up, 200.0, 100.0);
+}
+
+#[test]
+fn a_bomb_that_reaches_the_turret_ends_the_run() {
+    let mut game = start();
+    spawn_bomb(game.world_mut(), Vec3::new(0.0, 8.0, 0.0));
+    game.run(3000.0);
+    assert!(game.world().resource::<Run>().over);
+}
+
+#[test]
+fn a_shot_bomb_spares_the_turret() {
+    let mut game = start();
+    spawn_bomb(game.world_mut(), Vec3::new(0.0, 14.0, 0.0));
+    shoot_up(&mut game);
+    game.run(6000.0);
+    let world = game.world();
+    assert!(!world.resource::<Run>().over);
+    assert_eq!(world.count::<Bomb>(|_| true), 0);
+}
+
+#[test]
+fn only_every_third_wave_brings_a_bomber() {
+    let mut game = start();
+    let bombers = |game: &Sim<Parashooter>| game.world().count::<Bomber>(|_| true);
+    let wave = WAVE_S + CALM_S;
+    survive(&mut game, (BOMBER_EVERY - 2) as f32 * wave + 11.0);
+    assert_eq!(bombers(&game), 0);
+    survive(&mut game, wave);
+    assert_eq!(bombers(&game), 1);
+}
+
+#[test]
+fn slow_mo_slows_falling_troopers() {
+    let mut game = start();
+    spawn_crate(game.world_mut(), Vec3::new(0.0, 14.0, 0.0), Bonus::Slow);
+    let trooper = spawn_trooper(game.world_mut(), Vec3::new(3.0, 15.0, 0.0));
+    shoot_up(&mut game);
+    game.run(1000.0);
+    let y = |game: &Sim<Parashooter>| game.world().get::<Transform>(trooper).unwrap().position.y;
+    let before = y(&game);
+    game.run(1000.0);
+    assert!(before - y(&game) < 1.0, "a Trooper falls 1.8 a second unslowed");
+}
+
+#[test]
+fn triple_shot_fires_a_fan_of_three() {
+    let mut game = start();
+    spawn_crate(game.world_mut(), Vec3::new(0.0, 14.0, 0.0), Bonus::Triple);
+    shoot_up(&mut game);
+    game.run(1500.0);
+    finger(&mut game, PointerPhase::Down, 100.0, 100.0);
+    game.run(10.0);
+    assert_eq!(shots(&game), 3);
+}
+
+#[test]
+fn shockwave_clears_the_air_but_not_the_ground() {
+    let mut game = start();
+    land(&mut game, &[2.5]);
+    spawn_trooper(game.world_mut(), Vec3::new(-3.0, 12.0, 0.0));
+    game.world_mut().spawn((
+        Transform::at(4.0, 16.0, 0.0),
+        Heli {
+            drop_x: 9.0,
+            ..Heli::default()
+        },
+    ));
+    spawn_crate(game.world_mut(), Vec3::new(0.0, 14.0, 0.0), Bonus::Shock);
+    shoot_up(&mut game);
+    game.run(800.0);
+    let world = game.world();
+    assert_eq!(world.count::<Heli>(|_| true), 0);
+    assert_eq!(world.count::<Trooper>(|t| !t.landed), 0);
+    assert_eq!(world.resource::<Run>().right, 1);
+}
+
+#[test]
+fn a_shot_parachute_tears_but_stays_on() {
+    let mut game = start();
+    spawn_trooper(game.world_mut(), Vec3::new(3.0, 9.6, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(450.0);
+    let world = game.world();
+    assert_eq!(world.count::<Chute>(|c| c.torn.is_some()), 1);
+    assert_eq!(world.count::<Trooper>(|t| t.falling), 1);
+}

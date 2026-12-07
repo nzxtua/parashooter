@@ -1,0 +1,7 @@
+// The menus and HUD on a host: `bun exact.mjs test web` (also macos, ios).
+// Gameplay is tested hostless in logic/tests: `bun exact.mjs test-rust`.
+test "one touch starts a Run"
+  tap "play"
+  clock +500
+  expect text "score" == "0"
+  expect tree missing "play"
