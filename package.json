@@ -1,0 +1,7 @@
+{
+  "name": "parashooter",
+  "private": true,
+  "dependencies": {
+    "@exact/motion": "file:.exact/checkout/packages/motion"
+  }
+}

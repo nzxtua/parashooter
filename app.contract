@@ -1,6 +1,29 @@
+use requestMotionPermission, startSensorInput, stopSensorInput, MotionStatus, SensorInput from "@exact/motion"
+
+font "Chakra Petch"
+  400 = "assets/fonts/ChakraPetch-Regular.ttf"
+  600 = "assets/fonts/ChakraPetch-SemiBold.ttf"
+  700 = "assets/fonts/ChakraPetch-Bold.ttf"
+
+keyframes blink
+  from opacity=1
+  to opacity=0.25
+
+keyframes pop
+  from scale=1.35 opacity=0.4
+  to scale=1 opacity=1
+
+keyframes rise
+  from opacity=0 translate="0px 12px"
+  to opacity=1 translate="0px 0px"
+
 shape Hud
   score: number
   combo: number
+  wave: number
+  ammo: number
+  reload: number
+  storm: bool
   over: bool
 
 component Parashooter
@@ -8,36 +31,67 @@ component Parashooter
   state run = 1
   state paused = false
   resource hud = exactSurface("world") as shape Hud
+  // The world reads the device's gravity as its tilt, for the scenery's parallax.
+  // Without the sensor, or the permission the web asks for, the scenery holds still.
+  mutation asked as shape MotionStatus
+  mutation tilt as shape SensorInput
 
   action play
     playing = true
+    send asked = requestMotionPermission()
+    send tilt = startSensorInput(surface="world", sensor="gravity", frequency=60, referenceFrame="screen")
 
+  // A paused world queues no samples; a resumed one starts on a fresh grid.
   action togglePause
-    paused = not paused
+    let resuming = paused
+    paused = not resuming
+    if resuming
+      send tilt = startSensorInput(surface="world", sensor="gravity", frequency=60, referenceFrame="screen")
+    else
+      send tilt = stopSensorInput(surface="world", sensor="gravity")
 
   action again
     run = run + 1
     paused = false
+    send tilt = startSensorInput(surface="world", sensor="gravity", frequency=60, referenceFrame="screen")
 
   view
-    main width="100%" height="100%" background-color="#1a1740" color="#ffffff" orientationlock="portrait"
+    main width="100%" height="100%" background-color="#070b1f" color="#e8f4ff" font-family="Chakra Petch" orientationlock="portrait"
       // The world is mounted, paused, behind the title, so the renderer is warm at the first touch.
       canvas surface=world(seed=run, paused=(paused or not playing)) testId="world" aria-label="Game" width="100%" height="100%" position="relative"
         if playing and not hud.over
-          row position="absolute" top=0 left=0 right=0 padding=16 align-items="center" justify-content="space-between" pointer-events="none"
-            text `${hud.score}` testId="score" font-size=32 font-variant-numeric="tabular-nums"
-            button press=togglePause testId="pause" aria-label=(paused ? "Resume" : "Pause") padding=12 border-radius=12 background-color="#2d2a63" pointer-events="auto"
-              text (paused ? "Resume" : "Pause") color="#ffffff"
+          row position="absolute" top=0 left=0 right=0 padding=16 align-items="flex-start" justify-content="space-between" pointer-events="none"
+            column gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-left="3px solid #5ff2ff"
+              text "SCORE" font-size=11 font-weight=600 letter-spacing=3 color="#7fb4c8"
+              text `${hud.score}` testId="score" font-size=30 font-weight=700 font-variant-numeric="tabular-nums" -exact-content-transition="numeric" text-shadow="0 0 10px #5ff2ff99"
+            row gap=10 align-items="center"
+              column align-items="flex-end" gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-right="3px solid #ffb86b"
+                text "WAVE" font-size=11 font-weight=600 letter-spacing=3 color="#c8a07f"
+                text `${hud.wave}` testId="wave" font-size=22 font-weight=700 font-variant-numeric="tabular-nums" color="#ffd7a8"
+              button press=togglePause testId="pause" aria-label=(paused ? "Resume" : "Pause") width=48 height=48 border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff66" pointer-events="auto"
+                text (paused ? "▶" : "II") font-size=18 font-weight=700 color="#5ff2ff"
           if hud.combo > 1
-            row position="absolute" left=0 right=0 bottom="20%" justify-content="center" pointer-events="none"
-              text `×${hud.combo}` testId="combo" font-size=22 color="#ffb86b" font-variant-numeric="tabular-nums"
+            row position="absolute" left=0 right=0 bottom="24%" justify-content="center" pointer-events="none"
+              text `×${hud.combo}` testId="combo" animation="pop 300ms ease-out" font-size=34 font-weight=700 letter-spacing=2 color="#ffb86b" font-variant-numeric="tabular-nums" text-shadow="0 0 14px #ff8a3d"
+          row position="absolute" right=16 bottom=16 align-items="baseline" gap=4 padding="6px 12px" border-radius=4 background-color="#05101c8c" border-right=(hud.reload > 0 ? "3px solid #ffb02e" : (hud.ammo <= 10 ? "3px solid #ff5a4a" : "3px solid #5ff2ff")) pointer-events="none"
+            if hud.reload > 0
+              text "RELOADING" testId="reloading" animation="blink 400ms ease-in-out infinite alternate" font-size=14 font-weight=700 letter-spacing=3 color="#ffb02e" text-shadow="0 0 8px #ffb02e"
+            else
+              text `${hud.ammo}` testId="ammo" font-size=24 font-weight=700 font-variant-numeric="tabular-nums" color=(hud.ammo <= 10 ? "#ff7a6a" : "#e8f4ff")
+              text "/50" font-size=13 font-weight=600 color="#7fb4c8"
+          if hud.storm
+            row position="absolute" left=0 right=0 top="18%" justify-content="center" pointer-events="none"
+              row padding="8px 16px" border-radius=4 background-color="#05101cc0" border-left="3px solid #ff5a4a" border-right="3px solid #ff5a4a"
+                text "⚠ TURRET UNDER ATTACK" testId="storm" animation="blink 300ms ease-in-out infinite alternate" font-size=16 font-weight=700 letter-spacing=3 color="#ff6b5a" text-shadow="0 0 12px #ff3b3b"
         if not playing
-          button press=play autofocus testId="play" aria-label="Touch to play" position="absolute" inset=0 background-color="transparent"
-            column align-items="center" gap=16
-              text "Parashooter" font-size=44 color="#ffffff"
-              text "Touch to play" font-size=18 color="#ffb86b"
+          button press=play autofocus testId="play" aria-label="Touch to play" position="absolute" inset=0 background-color="#070b1f66"
+            column align-items="center" gap=14 animation="rise 600ms ease-out"
+              text "PARASHOOTER" font-size=42 font-weight=700 letter-spacing=6 color="#e8f4ff" text-shadow="0 0 18px #5ff2ff88"
+              text "HOLD THE SKY" font-size=13 font-weight=600 letter-spacing=8 color="#7fb4c8"
+              text "TOUCH TO DEPLOY" animation="blink 700ms ease-in-out infinite alternate" font-size=16 font-weight=700 letter-spacing=4 color="#ffb86b"
         if playing and hud.over
-          button press=again autofocus testId="again" aria-label="Touch to play again" position="absolute" inset=0 background-color="#1a1740cc"
-            column align-items="center" gap=16
-              text `${hud.score}` testId="final-score" font-size=64 color="#ffffff"
-              text "Touch to play again" font-size=18 color="#ffb86b"
+          button press=again autofocus testId="again" aria-label="Touch to play again" position="absolute" inset=0 background-color="#070b1fcc"
+            column align-items="center" gap=12 animation="rise 500ms ease-out"
+              text "TURRET DOWN" font-size=18 font-weight=700 letter-spacing=6 color="#ff5a4a" text-shadow="0 0 12px #ff3b3b"
+              text `${hud.score}` testId="final-score" font-size=68 font-weight=700 font-variant-numeric="tabular-nums" text-shadow="0 0 20px #5ff2ff88"
+              text "TOUCH TO PLAY AGAIN" animation="blink 700ms ease-in-out infinite alternate" font-size=15 font-weight=700 letter-spacing=4 color="#ffb86b"

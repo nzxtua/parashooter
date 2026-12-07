@@ -1,0 +1,9 @@
+# Parashooter's grants: the device's tilt drives the scenery's parallax.
+[package]
+name = "parashooter-data"
+version = "0.1.0"
+edition = "2021"
+workspace = "../.shells"
+
+[dependencies]
+exact-runner = { workspace = true }

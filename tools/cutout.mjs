@@ -1,0 +1,330 @@
+// Cuts the Gemini-painted sprites in art/source/*.jpg out of their flat
+// magenta (#FF00FF) background and writes game textures to art/textures/.
+// Run: bun tools/cutout.mjs [name …]
+// The gun becomes an atlas of its barrels turned right 0°, 3° … 81° about its
+// trunnion; the printed numbers go into logic/src/lib.rs.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(resolve(root, '.exact/checkout/package.json'));
+const { chromium } = require('playwright-core');
+const out = resolve(root, 'art/textures');
+mkdirSync(out, { recursive: true });
+const only = process.argv.slice(2);
+
+const browser = await chromium.launch();
+const page = await browser.newPage();
+await page.setContent('<body></body>');
+
+// Helpers in the page: canvases, keying, trimming, resizing.
+await page.evaluate(() => {
+  const H = (window.H = {});
+  H.load = async (url) => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    return c;
+  };
+  H.make = (w, h) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  };
+  // Key the flat background: how far a pixel leans magenta (red and blue over
+  // green) says how much of it is background; edges are unmixed from it.
+  H.key = (c, { k0 = 28, choke = 0.12, grey = false } = {}) => {
+    const g = c.getContext('2d');
+    const im = g.getImageData(0, 0, c.width, c.height);
+    const d = im.data;
+    const med = (ch) => {
+      const v = [];
+      for (let y = 0; y < 8; y++) for (let x = 0; x < c.width; x += 3) v.push(d[(y * c.width + x) * 4 + ch]);
+      return v.sort((a, b) => a - b)[v.length >> 1];
+    };
+    const bg = [med(0), med(1), med(2)];
+    const kbg = Math.min(bg[0], bg[2]) - bg[1];
+    for (let i = 0; i < d.length; i += 4) {
+      let r = d[i], gr = d[i + 1], b = d[i + 2];
+      const k = Math.min(r, b) - gr;
+      let a = Math.min(1, Math.max(0, 1 - (k - k0) / (kbg - k0)));
+      a = Math.min(1, Math.max(0, (a - choke) / (1 - choke)));
+      if (a < 0.03) { d[i + 3] = 0; continue; }
+      if (a < 1) {
+        r = (r - (1 - a) * bg[0]) / a;
+        gr = (gr - (1 - a) * bg[1]) / a;
+        b = (b - (1 - a) * bg[2]) / a;
+        r = Math.max(0, Math.min(255, r));
+        gr = Math.max(0, Math.min(255, gr));
+        b = Math.max(0, Math.min(255, b));
+        const s = Math.max(0, Math.min(r, b) - gr);
+        r -= s; b -= s;
+        if (grey) { const l = 0.3 * r + 0.59 * gr + 0.11 * b; r = gr = b = l; }
+        d[i] = r; d[i + 1] = gr; d[i + 2] = b;
+      }
+      d[i + 3] = Math.round(a * 255);
+    }
+    g.putImageData(im, 0, 0);
+    return c;
+  };
+  // The bounds of what is solid: rows and columns holding a few opaque pixels,
+  // so stray specks of JPEG noise do not stretch the box.
+  H.bbox = (c, alpha = 96) => {
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const rows = new Uint32Array(c.height), cols = new Uint32Array(c.width);
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      if (d[(y * c.width + x) * 4 + 3] > alpha) { rows[y]++; cols[x]++; }
+    }
+    const first = (v) => v.findIndex(n => n >= 4);
+    const last = (v) => v.length - 1 - [...v].reverse().findIndex(n => n >= 4);
+    const x0 = first(cols), x1 = last(cols) + 1, y0 = first(rows), y1 = last(rows) + 1;
+    return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+  };
+  // A copy of a box, with a clear margin: the sampler wraps, so a sprite that
+  // touched its edge would bleed a line onto the opposite side.
+  H.crop = (c, b, pad = 2) => {
+    const o = H.make(b.w + pad * 2, b.h + pad * 2);
+    o.getContext('2d').drawImage(c, b.x0, b.y0, b.w, b.h, pad, pad, b.w, b.h);
+    return o;
+  };
+  H.resize = (c, w, h) => {
+    let cur = c;
+    while (cur.width * 0.5 > w * 1.01 || cur.height * 0.5 > h * 1.01) {
+      const n = H.make(Math.max(1, Math.ceil(cur.width / 2)), Math.max(1, Math.ceil(cur.height / 2)));
+      const g = n.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(cur, 0, 0, n.width, n.height);
+      cur = n;
+    }
+    const o = H.make(Math.round(w), Math.round(h));
+    const g = o.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(cur, 0, 0, o.width, o.height);
+    return o;
+  };
+  H.png = (c) => c.toDataURL('image/png');
+  // Alpha-premultiplied scratch for rendering; returns the canvas's bounds.
+});
+
+const source = (name) => `data:image/jpeg;base64,${readFileSync(resolve(root, `art/source/${name}.jpg`)).toString('base64')}`;
+const save = (name, url) => writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
+const report = {};
+
+// Each job returns the textures it makes, as [name, dataURL], and any numbers
+// the game needs.
+const jobs = {
+  // Side views facing left, scaled to a width.
+  heli: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), 768, Math.round(768 * b.h / b.w));
+    return { tex: [['heli', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
+  jet: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), 896, Math.round(896 * b.h / b.w));
+    return { tex: [['jet', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
+  // Straps fade out at the top, where the picture cut them off.
+  trooper: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const t = H.crop(c, b);
+    const o = H.resize(t, Math.round(480 * t.width / t.height), 480);
+    const g = o.getContext('2d');
+    g.globalCompositeOperation = 'destination-out';
+    const fade = g.createLinearGradient(0, 0, 0, 40);
+    fade.addColorStop(0, 'rgba(0,0,0,1)');
+    fade.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = fade;
+    g.fillRect(0, 0, o.width, 40);
+    return { tex: [['trooper', H.png(o)]], meta: { size: [o.width, o.height] } };
+  }, u),
+  mountains: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    // Clear the straight foot's last rows: it must not bleed when sampled.
+    const o = H.crop(c, b, 2);
+    return { tex: [['mountains', H.png(o)]], meta: { size: [o.width, o.height] } };
+  }, u),
+  forest: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.crop(c, b, 2);
+    return { tex: [['forest', H.png(o)]], meta: { size: [o.width, o.height] } };
+  }, u),
+  // The ground: squashed so its grass stands short, the soil carried on down
+  // by a mirrored, darkening strip to run off the bottom of the screen.
+  ground: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const squash = 0.6, extra = 220;
+    const sh = Math.round(b.h * squash);
+    const o = H.make(b.w, sh + extra);
+    const g = o.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(c, b.x0, b.y0, b.w, b.h, 0, 0, b.w, sh);
+    // Soil first, so no row of the squash's soft edge or a seam is left clear.
+    g.globalCompositeOperation = 'destination-over';
+    g.fillStyle = '#3a281b';
+    g.fillRect(0, sh - 12, b.w, extra + 12);
+    g.globalCompositeOperation = 'source-over';
+    const band = 70;
+    for (let y = 0, flip = true; y < extra; y += band, flip = !flip) {
+      const h = Math.min(band, extra - y);
+      g.save();
+      g.translate(0, sh + y + (flip ? h : 0));
+      g.scale(1, flip ? -1 : 1);
+      g.drawImage(o, 0, sh - h, b.w, h, 0, 0, b.w, h);
+      g.restore();
+    }
+    const shade = g.createLinearGradient(0, sh, 0, sh + extra);
+    shade.addColorStop(0, 'rgba(14,9,6,0)');
+    shade.addColorStop(1, 'rgba(14,9,6,0.85)');
+    g.fillStyle = shade;
+    g.fillRect(0, sh, b.w, extra);
+    return { tex: [['ground', H.png(o)]], meta: { size: [o.width, o.height], grassPx: Math.round(150 * squash) } };
+  }, u),
+  cloud: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u), { k0: 20, choke: 0.25, grey: true });
+    const b = H.bbox(c, 48);
+    const o = H.resize(H.crop(c, b, 4), 640, Math.round(640 * (b.h + 8) / (b.w + 8)));
+    return { tex: [['cloud', H.png(o)]], meta: { size: [o.width, o.height] } };
+  }, u),
+  // The moon, round and clean-edged. The game lights it past 1.0, so bloom
+  // gives it a smooth halo that a baked gradient would only band.
+  moon: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const S = 256, disc = S - 8;
+    const o = H.make(S, S);
+    const g = o.getContext('2d');
+    g.save();
+    g.beginPath();
+    g.arc(S / 2, S / 2, disc / 2 - 0.5, 0, Math.PI * 2);
+    g.clip();
+    g.imageSmoothingQuality = 'high';
+    const m = H.resize(H.crop(c, b, 0), disc, disc);
+    g.drawImage(m, S / 2 - disc / 2, S / 2 - disc / 2);
+    g.restore();
+    return { tex: [['moon', H.png(o)]], meta: {} };
+  }, u),
+  // The emplacement: the top of its pedestal plate is where the gun sits.
+  mount: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.crop(c, b, 2);
+    // The plate's top is the first opaque row near the middle.
+    const d = o.getContext('2d').getImageData(0, 0, o.width, o.height).data;
+    let top = 0;
+    for (let y = 0; y < o.height; y++) if (d[(y * o.width + (o.width >> 1)) * 4 + 3] > 128) { top = y; break; }
+    return { tex: [['mount', H.png(o)]], meta: { size: [o.width, o.height], plateTop: top } };
+  }, u),
+  // The gun, as atlas frames about its trunnion, and the barrels' glow.
+  gun: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const g = c.getContext('2d');
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const a = (x, y) => d[(y * c.width + x) * 4 + 3];
+    // The trunnion's hub: the wheel below the cradle. Going up from the
+    // picture's bottom, its widest row (before the cradle's width) is its middle.
+    let best = 0, py = 0, px = 0;
+    for (let y = b.y1 - 1; y > b.y1 - 160; y--) {
+      let x0 = c.width, x1 = 0;
+      for (let x = 0; x < c.width; x++) if (a(x, y) > 128) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+      const w = x1 - x0;
+      if (w > 220) break;
+      if (w > best) { best = w; py = y; px = (x0 + x1) / 2; }
+    }
+    const hubR = best / 2;
+    // The barrels' axes: opaque runs on a row up the barrels.
+    const row = b.y0 + Math.round((py - b.y0) * 0.45);
+    const runs = [];
+    for (let x = 0, s = -1; x <= c.width; x++) {
+      const on = x < c.width && a(x, row) > 128;
+      if (on && s < 0) s = x;
+      if (!on && s >= 0) { if (x - s > 6) runs.push([s, x]); s = -1; }
+    }
+    const axes = runs.map(([s, e]) => (s + e) / 2);
+    const tip = py - b.y0;
+    const STEP = 3, FRAMES = 28;
+    // Render every frame at scale s about a pivot, find the union of their bounds.
+    const place = (ctx, s, ox, oy, deg, src) => {
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(deg * Math.PI / 180);
+      ctx.scale(s, s);
+      ctx.drawImage(src, -px, -py);
+      ctx.restore();
+    };
+    const glow = H.make(c.width, c.height);
+    {
+      const gg = glow.getContext('2d');
+      gg.fillStyle = '#fff';
+      gg.filter = 'blur(2px)';
+      for (const ax of axes) gg.fillRect(ax - 5, b.y0 + tip * 0.12, 10, tip * 0.55);
+      gg.filter = 'none';
+      for (const ax of axes) gg.fillRect(ax - 2, b.y0 + tip * 0.14, 4, tip * 0.5);
+    }
+    const fit = (s) => {
+      const R = Math.ceil(tip * s + 8), big = H.make(R * 2 + 200, R * 2 + 200);
+      const bg = big.getContext('2d');
+      let L = 0, Rr = 0, U = 0, D = 0;
+      for (let i = 0; i < FRAMES; i++) {
+        bg.clearRect(0, 0, big.width, big.height);
+        place(bg, s, big.width / 2, big.height / 2, i * STEP, c);
+        const bb = H.bbox(big, 40);
+        L = Math.max(L, big.width / 2 - bb.x0); Rr = Math.max(Rr, bb.x1 - big.width / 2);
+        U = Math.max(U, big.height / 2 - bb.y0); D = Math.max(D, bb.y1 - big.height / 2);
+      }
+      return { L: Math.ceil(L) + 3, R: Math.ceil(Rr) + 3, U: Math.ceil(U) + 3, D: Math.ceil(D) + 3 };
+    };
+    // The largest scale whose frames fit a 2048 px atlas of 5 × 6.
+    let s = 0.42, ext = fit(s);
+    while ((ext.L + ext.R) * 5 > 2048 || (ext.U + ext.D) * 6 > 2048) { s -= 0.01; ext = fit(s); }
+    const FW = ext.L + ext.R, FH = ext.U + ext.D, COLS = 5, ROWS = 6;
+    const atlas = (src) => {
+      const o = H.make(FW * COLS, FH * ROWS);
+      const og = o.getContext('2d');
+      og.imageSmoothingQuality = 'high';
+      for (let i = 0; i < FRAMES; i++) {
+        place(og, s, (i % COLS) * FW + ext.L, Math.floor(i / COLS) * FH + ext.U, i * STEP, src);
+      }
+      return o;
+    };
+    return {
+      tex: [['gun', H.png(atlas(c))], ['gun-glow', H.png(atlas(glow))]],
+      meta: { scale: s, frame: [FW, FH], cols: COLS, pivot: [ext.L, ext.U], tipPx: tip * s, axesPx: axes.map(x => (x - px) * s), hubPx: hubR * s, bbox: b, src: { px, py, axes } },
+    };
+  }, u),
+  // Icons, squared and centred.
+  ...Object.fromEntries(['icon-shock', 'icon-slow', 'icon-triple'].map(name => [name, (u) => page.evaluate(async ([u, name]) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const S = 192, fit = S - 8, k = Math.min(fit / b.w, fit / b.h);
+    const o = H.make(S, S);
+    const g = o.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    const m = H.resize(H.crop(c, b, 0), Math.round(b.w * k), Math.round(b.h * k));
+    g.drawImage(m, (S - m.width) / 2, (S - m.height) / 2);
+    return { tex: [[name, H.png(o)]], meta: {} };
+  }, [u, name])])),
+};
+
+for (const [name, job] of Object.entries(jobs)) {
+  if (only.length && !only.includes(name)) continue;
+  const { tex, meta } = await job(source(name === 'forest' ? 'forest' : name));
+  for (const [n, url] of tex) save(n, url);
+  report[name] = meta;
+}
+await browser.close();
+console.log(JSON.stringify(report, null, 1));

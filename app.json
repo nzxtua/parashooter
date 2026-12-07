@@ -1,6 +1,7 @@
 {
   "name": "Parashooter",
   "game": {
-    "assets": true
+    "assets": true,
+    "data": { "crate": "parashooter-data", "type": "ParashooterData" }
   }
 }

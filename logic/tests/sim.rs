@@ -1,6 +1,6 @@
 use exact_game::{Environment, InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
-    BOMBER_EVERY, Chute, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Options, Parashooter, Run, Shot, spawn_trooper};
+    BOMBER_EVERY, Chute, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Options, Parashooter, Run, Shot, spawn_trooper};
 
 fn start() -> Sim<Parashooter> {
     let mut game: Sim<Parashooter> = sim_with_art!(Options {
@@ -47,9 +47,14 @@ fn three_landed_on_each_side_is_survivable() {
 }
 
 #[test]
-fn a_fourth_landed_on_one_side_ends_the_run() {
+fn a_fourth_landed_on_one_side_storms_the_turret_and_ends_the_run() {
     let mut game = start();
     land(&mut game, &[-1.5, -2.0, -2.5, -3.5]);
+    {
+        let run = game.world().resource::<Run>();
+        assert!(run.storm.is_some() && !run.over, "they still have to reach and mine it");
+    }
+    game.run(5000.0);
     assert!(game.world().resource::<Run>().over);
 }
 
@@ -197,14 +202,30 @@ fn the_calm_after_a_wave_sends_no_helicopters() {
 }
 
 #[test]
-fn a_new_wave_brings_a_new_sky() {
+fn the_sky_turns_gradually_from_night_to_day() {
     let mut game = start();
-    game.run(100.0);
     let sky = |game: &Sim<Parashooter>| game.world().resource::<Environment>().background.unwrap().0;
-    let first = sky(&game);
-    survive(&mut game, WAVE_S + CALM_S);
-    assert_eq!(game.world().resource::<Run>().wave, 2);
-    assert_ne!(sky(&game), first);
+    let brightness = |c: [f32; 3]| c.iter().sum::<f32>();
+    let mut last = sky(&game);
+    let night = brightness(last);
+    for _ in 0..(DAY_S * 0.3) as u32 {
+        survive(&mut game, 1.0);
+        let now = sky(&game);
+        let jump = (0..3).map(|i| (now[i] - last[i]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.05, "no sudden change: {jump}");
+        last = now;
+    }
+    assert!(brightness(last) > night * 2.0, "day has come");
+}
+
+#[test]
+fn an_empty_magazine_pauses_fire_for_a_reload() {
+    let mut game = start();
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(9300.0);
+    assert_eq!(shots(&game), 0, "fifty rounds are gone and the last has left the sky");
+    game.run(1000.0);
+    assert!(shots(&game) > 0, "reloaded, it fires again");
 }
 
 /// Fire one burst straight up.
@@ -300,4 +321,17 @@ fn a_shot_parachute_tears_but_stays_on() {
     let world = game.world();
     assert_eq!(world.count::<Chute>(|c| c.torn.is_some()), 1);
     assert_eq!(world.count::<Trooper>(|t| t.falling), 1);
+}
+
+#[test]
+fn a_landed_crate_is_fetched_and_opens_at_the_turret() {
+    let mut game = start();
+    spawn_crate(game.world_mut(), Vec3::new(2.5, GROUND_Y + 1.0, 0.0), Bonus::Triple);
+    game.run(1500.0);
+    assert_eq!(game.world().count::<Crate>(|_| true), 1, "still out there, being fetched");
+    game.run(4000.0);
+    assert_eq!(game.world().count::<Crate>(|_| true), 0);
+    finger(&mut game, PointerPhase::Down, 100.0, 100.0);
+    game.run(10.0);
+    assert_eq!(shots(&game), 3, "its Triple is on");
 }
