@@ -1,7 +1,7 @@
 // Cuts the Gemini-painted sprites in art/source/*.jpg out of their flat
 // magenta (#FF00FF) background and writes game textures to art/textures/.
 // Run: bun tools/cutout.mjs [name …]
-// The gun becomes an atlas of its barrels turned right 0°, 3° … 81° about its
+// The gun becomes atlases of its body and a barrel turned right 0°, 3° … 81° about its
 // trunnion; the printed numbers go into logic/src/lib.rs.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -228,7 +228,9 @@ const jobs = {
     for (let y = 0; y < o.height; y++) if (d[(y * o.width + (o.width >> 1)) * 4 + 3] > 128) { top = y; break; }
     return { tex: [['mount', H.png(o)]], meta: { size: [o.width, o.height], plateTop: top } };
   }, u),
-  // The gun, as atlas frames about its trunnion, and the barrels' glow.
+  // The gun, as atlas frames about its trunnion: the body without its barrels,
+  // one barrel (the left; the game draws it twice) and that barrel's glow.
+  // Split, each barrel can recoil on its own into the cradle.
   gun: (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
     const b = H.bbox(c);
@@ -256,6 +258,30 @@ const jobs = {
     }
     const axes = runs.map(([s, e]) => (s + e) / 2);
     const tip = py - b.y0;
+    // The opaque run through a column on a row.
+    const run = (x, y) => {
+      if (a(x, y) <= 128) return 0;
+      let l = x, r = x;
+      while (l > 0 && a(l - 1, y) > 128) l--;
+      while (r < c.width - 1 && a(r + 1, y) > 128) r++;
+      return r - l + 1;
+    };
+    // A barrel's widest row (its muzzle brake) sets the strip it is cut from;
+    // where the run through its axis grows past that, the cradle begins.
+    const ax = Math.round(axes[0]);
+    let wide = 0, cut = row;
+    for (let y = b.y0; y < row; y++) wide = Math.max(wide, run(ax, y));
+    while (cut < py && run(ax, cut) <= wide + 4) cut++;
+    const half = Math.ceil(wide / 2) + 3;
+    const strip = (x) => [Math.floor(x - half), b.y0 - 4, half * 2 + 1, cut - b.y0 + 4];
+    const body = H.make(c.width, c.height);
+    {
+      const bg = body.getContext('2d');
+      bg.drawImage(c, 0, 0);
+      for (const x of axes) bg.clearRect(...strip(x));
+    }
+    const barrel = H.make(c.width, c.height);
+    barrel.getContext('2d').drawImage(c, ...strip(axes[0]), ...strip(axes[0]));
     const STEP = 3, FRAMES = 28;
     // Render every frame at scale s about a pivot, find the union of their bounds.
     const place = (ctx, s, ox, oy, deg, src) => {
@@ -266,14 +292,16 @@ const jobs = {
       ctx.drawImage(src, -px, -py);
       ctx.restore();
     };
+    // The glow runs down the barrel to just inside the cradle.
     const glow = H.make(c.width, c.height);
     {
       const gg = glow.getContext('2d');
+      const top = b.y0 + tip * 0.12, len = cut - top + 10;
       gg.fillStyle = '#fff';
       gg.filter = 'blur(2px)';
-      for (const ax of axes) gg.fillRect(ax - 5, b.y0 + tip * 0.12, 10, tip * 0.55);
+      gg.fillRect(axes[0] - 5, top, 10, len);
       gg.filter = 'none';
-      for (const ax of axes) gg.fillRect(ax - 2, b.y0 + tip * 0.14, 4, tip * 0.5);
+      gg.fillRect(axes[0] - 2, top + tip * 0.02, 4, len - tip * 0.04);
     }
     const fit = (s) => {
       const R = Math.ceil(tip * s + 8), big = H.make(R * 2 + 200, R * 2 + 200);
@@ -302,8 +330,8 @@ const jobs = {
       return o;
     };
     return {
-      tex: [['gun', H.png(atlas(c))], ['gun-glow', H.png(atlas(glow))]],
-      meta: { scale: s, frame: [FW, FH], cols: COLS, pivot: [ext.L, ext.U], tipPx: tip * s, axesPx: axes.map(x => (x - px) * s), hubPx: hubR * s, bbox: b, src: { px, py, axes } },
+      tex: [['gun', H.png(atlas(body))], ['barrel', H.png(atlas(barrel))], ['gun-glow', H.png(atlas(glow))]],
+      meta: { scale: s, frame: [FW, FH], cols: COLS, pivot: [ext.L, ext.U], tipPx: tip * s, axesPx: axes.map(x => (x - px) * s), cutPx: (py - cut) * s, hubPx: hubR * s, bbox: b, src: { px, py, axes, cut, wide } },
     };
   }, u),
   // Icons, squared and centred.

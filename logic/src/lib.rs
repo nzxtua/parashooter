@@ -26,7 +26,8 @@ const MUZZLE: f32 = 1.7;
 /// Rounds in a full magazine, and the time to load the next.
 pub const AMMO: u32 = 50;
 const RELOAD_S: f32 = 1.6;
-/// The gun's frames in gun.tex: turned right by 0°, 3° … 81°, flipped for the left.
+/// The gun's frames in gun.tex (its body) and barrel.tex (its left barrel):
+/// turned right by 0°, 3° … 81°, flipped for the left.
 const GUN_STEP: f32 = 3.0;
 const GUN_FRAMES: u32 = 28;
 const GUN_COLS: u32 = 5;
@@ -35,6 +36,20 @@ const GUN_FRAME: [u16; 2] = [341, 337];
 /// (from the left, and from the top), as tools/cutout.mjs prints them.
 const GUN_PPU: f32 = 140.0;
 const GUN_PIVOT: [f32; 2] = [98.0, 244.0];
+/// The barrels' axes either side of the trunnion (axesPx over GUN_PPU);
+/// barrel.tex holds the left one and the right is drawn from it.
+const BARREL_X: [f32; 2] = [-0.181, 0.185];
+/// The barrels fire in turn, as in a Gast gun: each slams back this far into
+/// its cradle in this long, and its spring runs it out again in this long.
+const RECOIL: f32 = 0.14;
+const RECOIL_S: f32 = 0.017;
+const RETURN_S: f32 = 0.11;
+/// A muzzle's flash lasts this long.
+const FLASH_S: f32 = 0.06;
+/// The barrels are harmonised: their shots cross this far out along the aim.
+const CONVERGE: f32 = 12.0;
+/// Each barrel's sprite, glow and flash, by name.
+const BARRELS: [[&str; 3]; 2] = [["barrel-0", "glow-0", "muzzle-0"], ["barrel-1", "glow-1", "muzzle-1"]];
 /// One day and night, and where a Run starts in it: before dawn.
 pub const DAY_S: f32 = 180.0;
 const DAY_START: f32 = 0.08;
@@ -244,6 +259,9 @@ pub struct Run {
     triple_until: u64,
     bomber_from: f32,
     next_shot: u64,
+    /// The barrel to fire next, and when each last fired.
+    barrel: u32,
+    fired: [Option<u64>; 2],
     next_heli: u64,
 }
 
@@ -280,6 +298,7 @@ impl Game for Parashooter {
         "gauge.tex",
         "mount.tex",
         "gun.tex",
+        "barrel.tex",
         "gun-glow.tex",
         "muzzle.tex",
         "crate.tex",
@@ -354,11 +373,16 @@ impl Game for Parashooter {
         );
         scenery(w);
         let turret = w.spawn_named("turret", Transform::at(PIVOT.x, PIVOT.y, 0.0));
-        // The gun's frames, each a sprite about the trunnion; the glow is the
-        // barrels' faint light again, so the aim reads in the dark.
+        // The gun's frames, each a sprite about the trunnion: the body over its
+        // two barrels, which recoil into it; the glow is a barrel's faint light
+        // again, so the aim reads in the dark.
         let size = [f32::from(GUN_FRAME[0]) / GUN_PPU, f32::from(GUN_FRAME[1]) / GUN_PPU];
         let anchor = Vec2::new(GUN_PIVOT[0] / f32::from(GUN_FRAME[0]), 1.0 - GUN_PIVOT[1] / f32::from(GUN_FRAME[1]));
-        for (name, texture, z) in [("gun", "gun.tex", -0.3), ("glow", "gun-glow.tex", -0.29)] {
+        let mut layers = vec![("gun", "gun.tex", -0.3)];
+        for [barrel, glow, _] in BARRELS {
+            layers.extend([(barrel, "barrel.tex", -0.32), (glow, "gun-glow.tex", -0.31)]);
+        }
+        for (name, texture, z) in layers {
             w.spawn_named(
                 name,
                 (
@@ -373,15 +397,17 @@ impl Game for Parashooter {
                 ),
             );
         }
-        // The flash at the muzzles, lit only as a round leaves.
-        w.spawn_named(
-            "muzzle",
-            (
-                Parent(turret),
-                Transform::at(0.0, MUZZLE, -0.2),
-                Sprite::new("muzzle.tex", [0.55, 0.55]),
-            ),
-        );
+        // The flash at each muzzle, lit only as a round leaves it.
+        for [_, _, muzzle] in BARRELS {
+            w.spawn_named(
+                muzzle,
+                (
+                    Parent(turret),
+                    Transform::at(0.0, MUZZLE, -0.2),
+                    Sprite::new("muzzle.tex", [0.55, 0.55]),
+                ),
+            );
+        }
         // The ammo gauge: a dark back, the fill growing up from its foot, ten cells over it.
         let gauge = Vec3::new(1.45, GROUND_Y + 0.05, 0.4);
         w.spawn((
@@ -573,44 +599,84 @@ fn daylight(w: &mut World) {
     }
 }
 
-/// 0 to 1: how far into its kick the gun is, 1 the moment it fires.
-fn recoil(w: &World) -> f32 {
-    let fired = w.resource::<Run>().next_shot.saturating_sub(u64::from(Parashooter::HZ / SHOTS_PER_S));
-    let since = w.tick().saturating_sub(fired) as f32;
-    if w.resource::<Run>().next_shot == 0 {
-        return 0.0;
-    }
-    (1.0 - since / ticks(0.1) as f32).max(0.0)
+/// Seconds since barrel `i` last fired, counting its firing tick.
+fn since_fired(w: &World, i: usize) -> Option<f32> {
+    let fired = w.resource::<Run>().fired[i]?;
+    Some((w.tick() - fired + 1) as f32 / Parashooter::HZ as f32)
 }
 
-/// Show the gun's frame for its aim, kicked back by the last shot; the barrels
-/// glow brighter as Combo grows and the muzzles flash as it kicks. Blown up, it is gone.
+/// 0 to 1: how far back barrel `i` sits in its cradle. It slams back as its
+/// round leaves, then its spring runs it out again, slowing as it closes.
+fn recoil(w: &World, i: usize) -> f32 {
+    let Some(t) = since_fired(w, i) else {
+        return 0.0;
+    };
+    if t < RECOIL_S {
+        return t / RECOIL_S;
+    }
+    let out = ((t - RECOIL_S) / RETURN_S).min(1.0);
+    (1.0 - out) * (1.0 - out)
+}
+
+/// The frame drawn for a turn: its angle, its index, and whether it is flipped.
+fn gun_frame(turn: f32) -> (f32, u32, bool) {
+    let step = ((turn.abs().to_degrees() / GUN_STEP).round() as u32).min(GUN_FRAMES - 1);
+    let flip = turn > 0.0;
+    let drawn = (step as f32 * GUN_STEP).to_radians();
+    (if flip { drawn } else { -drawn }, step, flip)
+}
+
+/// Barrel `i`'s axis across the gun, as drawn: a flipped frame mirrors it.
+fn barrel_x(i: usize, flip: bool) -> f32 {
+    if flip { -BARREL_X[i] } else { BARREL_X[i] }
+}
+
+/// Show the gun's frame for its aim and each barrel kicked back by its own
+/// shot; the barrels glow brighter as Combo grows and each muzzle flashes as
+/// its round leaves. The mount jolts back and toward the barrel that fired, as
+/// its off-centre recoil twists it. Blown up, it is gone.
 fn muzzle(w: &mut World) {
     if w.resource::<Run>().storm.is_some_and(|s| s.blast.is_some()) {
-        for name in ["gun", "glow", "muzzle"] {
+        for name in std::iter::once("gun").chain(BARRELS.into_iter().flatten()) {
             w.require_mut::<Sprite>(name).color.0[3] = 0.0;
         }
         return;
     }
-    let kick = recoil(w);
-    let flash = 5.0 * kick;
-    w.require_mut::<Sprite>("muzzle").color = Color([flash, flash * 0.5, flash * 0.15, kick]);
-    let glow = 0.5 + 0.25 * w.resource::<Run>().combo() as f32 + 1.5 * kick;
-    w.require_mut::<Sprite>("glow").color = Color([glow * 1.3, glow * 0.55, glow * 0.15, 1.0]);
-    w.require_mut::<Transform>("gun").position.y = -0.1 * kick;
-    w.require_mut::<Transform>("glow").position.y = -0.1 * kick;
     // The turret's turn, anticlockwise from straight up, picks the frame;
     // a sprite always faces the camera, so the turn is drawn, not rotated.
+    // Offsets are laid out in the drawn frame, then turned into the turret's.
     let turn = w.resource::<Run>().turn;
-    let step = ((turn.abs().to_degrees() / GUN_STEP).round() as u32).min(GUN_FRAMES - 1);
+    let (drawn, step, flip) = gun_frame(turn);
+    let local = |v: Vec2| Quat::from_rotation_z(drawn - turn) * Vec3::new(v.x, v.y, 0.0);
+    let combo = w.resource::<Run>().combo() as f32;
+    let mut jolt = Vec2::ZERO;
+    for (i, [barrel, glow, muzzle]) in BARRELS.into_iter().enumerate() {
+        let kick = recoil(w, i);
+        let across = barrel_x(i, flip);
+        jolt += Vec2::new(0.02 * across.signum(), -0.025) * kick;
+        let flash = since_fired(w, i).map_or(0.0, |t| (1.0 - t / FLASH_S).max(0.0));
+        let at = local(Vec2::new(across - barrel_x(0, flip), -RECOIL * kick));
+        for name in [barrel, glow] {
+            let z = w.require::<Transform>(name).position.z;
+            w.require_mut::<Transform>(name).position = Vec3::new(at.x, at.y, z);
+        }
+        let heat = 0.5 + 0.25 * combo + 1.5 * kick;
+        w.require_mut::<Sprite>(glow).color = Color([heat * 1.3, heat * 0.55, heat * 0.15, 1.0]);
+        let tip = local(Vec2::new(across, MUZZLE - RECOIL * kick));
+        w.require_mut::<Transform>(muzzle).position = Vec3::new(tip.x, tip.y, -0.2);
+        let light = 5.0 * flash;
+        w.require_mut::<Sprite>(muzzle).color = Color([light, light * 0.5, light * 0.15, flash]);
+    }
+    let body = local(jolt);
+    w.require_mut::<Transform>("gun").position = Vec3::new(body.x, body.y, -0.3);
     let [fw, fh] = GUN_FRAME;
-    for name in ["gun", "glow"] {
+    for name in std::iter::once("gun").chain(BARRELS.iter().flat_map(|b| [b[0], b[1]])) {
         let mut sprite = w.require_mut::<Sprite>(name);
         sprite.frame = [(step % GUN_COLS) as u16 * fw, (step / GUN_COLS) as u16 * fh, fw, fh];
-        sprite.flip = [turn > 0.0, false];
+        sprite.flip = [flip, false];
         // Mirrored, the trunnion is as far from the right as it was from the left.
         let from_left = GUN_PIVOT[0] / f32::from(fw);
-        sprite.anchor.x = if turn > 0.0 { 1.0 - from_left } else { from_left };
+        sprite.anchor.x = if flip { 1.0 - from_left } else { from_left };
     }
 }
 
@@ -659,8 +725,16 @@ fn turret(w: &mut World, input: &Input) {
     if run.ammo == 0 {
         run.reload_from = Some(tick);
     }
+    let barrel = run.barrel as usize;
+    run.barrel ^= 1;
+    run.fired[barrel] = Some(tick);
     let triple = tick < run.triple_until;
     drop(run);
+    // The round leaves the firing barrel's muzzle, as drawn, toward where
+    // the barrels' lines cross.
+    let (drawn, _, flip) = gun_frame(turn);
+    let muzzle = PIVOT + Quat::from_rotation_z(drawn) * Vec3::new(barrel_x(barrel, flip), MUZZLE, 0.0);
+    let aim = (PIVOT + aim * CONVERGE - muzzle).normalize_or(aim);
     let fan: &[f32] = if triple {
         &[-FAN, 0.0, FAN]
     } else {
@@ -668,7 +742,6 @@ fn turret(w: &mut World, input: &Input) {
     };
     for &turn in fan {
         let dir = Quat::from_rotation_z(turn) * aim;
-        let muzzle = PIVOT + aim * MUZZLE;
         w.spawn((
             Transform {
                 rotation: Quat::from_rotation_z(math::atan2(-dir.x, dir.y)),

@@ -86,6 +86,20 @@ fn the_turret_fires_only_while_touched() {
 }
 
 #[test]
+fn the_barrels_fire_in_turn() {
+    let mut game = start();
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(200.0);
+    let world = game.world();
+    let mut xs = Vec::new();
+    for (_, (pose, _)) in world.query::<(&Transform, &Shot)>().iter() {
+        xs.push(pose.position.x);
+    }
+    assert_eq!(xs.len(), 2);
+    assert!(xs[0] * xs[1] < 0.0, "one round from each barrel, either side of the aim: {xs:?}");
+}
+
+#[test]
 fn a_shot_at_the_finger_kills_a_trooper_there() {
     let mut game = start();
     // (2.5, 10) in the world is (300, 400) on this 400 x 800 screen.
