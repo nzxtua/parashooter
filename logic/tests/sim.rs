@@ -89,7 +89,7 @@ fn the_turret_fires_only_while_touched() {
 fn the_barrels_fire_in_turn() {
     let mut game = start();
     finger(&mut game, PointerPhase::Down, 200.0, 100.0);
-    game.run(200.0);
+    game.run(300.0);
     let world = game.world();
     let mut xs = Vec::new();
     for (_, (pose, _)) in world.query::<(&Transform, &Shot)>().iter() {
@@ -135,12 +135,13 @@ fn a_shot_destroys_a_helicopter() {
 #[test]
 fn a_parachute_hit_crushes_a_landed_trooper_below() {
     let mut game = start();
-    land(&mut game, &[3.0]);
-    // The shot at (2.5, 10) meets the parachute's edge, clear of the body.
-    spawn_trooper(game.world_mut(), Vec3::new(3.0, 9.6, 0.0));
-    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    // Landed in the first slot of the line, so it stays put.
+    land(&mut game, &[1.8]);
+    // The shot at (1.3, 10) meets the parachute's edge, clear of the body.
+    spawn_trooper(game.world_mut(), Vec3::new(1.8, 9.6, 0.0));
+    finger(&mut game, PointerPhase::Down, 257.0, 400.0);
     game.run(50.0);
-    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    finger(&mut game, PointerPhase::Up, 257.0, 400.0);
     game.run(1500.0);
     let run = game.world().resource::<Run>();
     assert_eq!((run.right, run.score), (0, 10 + 30));
@@ -236,7 +237,7 @@ fn the_sky_turns_gradually_from_night_to_day() {
 fn an_empty_magazine_pauses_fire_for_a_reload() {
     let mut game = start();
     finger(&mut game, PointerPhase::Down, 200.0, 100.0);
-    game.run(9300.0);
+    game.run(13_300.0);
     assert_eq!(shots(&game), 0, "fifty rounds are gone and the last has left the sky");
     game.run(1000.0);
     assert!(shots(&game) > 0, "reloaded, it fires again");
@@ -348,4 +349,80 @@ fn a_landed_crate_is_fetched_and_opens_at_the_turret() {
     finger(&mut game, PointerPhase::Down, 100.0, 100.0);
     game.run(10.0);
     assert_eq!(shots(&game), 3, "its Triple is on");
+}
+
+/// Shots fired in a second of holding fire straight up.
+fn fired_in_a_second(game: &mut Sim<Parashooter>) -> u32 {
+    let before = game.world().resource::<Run>().ammo;
+    finger(game, PointerPhase::Down, 100.0, 100.0);
+    game.run(1000.0);
+    finger(game, PointerPhase::Up, 100.0, 100.0);
+    before - game.world().resource::<Run>().ammo
+}
+
+#[test]
+fn rapid_fire_doubles_the_rate_for_a_while() {
+    let mut game = start();
+    let normal = fired_in_a_second(&mut game);
+    game.run(1500.0);
+    spawn_crate(game.world_mut(), Vec3::new(0.0, 14.0, 0.0), Bonus::Rapid);
+    shoot_up(&mut game);
+    game.run(500.0);
+    let rapid = fired_in_a_second(&mut game);
+    assert_eq!((normal, rapid), (4, 8));
+    game.run(9000.0);
+    assert_eq!(fired_in_a_second(&mut game), 4, "it wears off");
+}
+
+#[test]
+fn quick_kills_build_a_spree_and_the_announcer_names_multi() {
+    use exact_game::Value;
+    let mut game: Sim<Parashooter> = sim_with_art!(Options {
+        seed: 7,
+        voice: 1.0,
+        ..Options::default()
+    })
+    .unwrap();
+    game.viewport(400.0, 800.0);
+    for y in [10.3, 11.5, 12.7] {
+        spawn_trooper(game.world_mut(), Vec3::new(2.5, y, 0.0));
+    }
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    let mut levels = Vec::new();
+    for _ in 0..30 {
+        game.run(50.0);
+        if let Some(Value::Number(n)) = game.world().published("spree") {
+            if n > 0.0 && levels.last() != Some(&n) {
+                levels.push(n);
+            }
+        }
+    }
+    assert_eq!(levels, [1.0, 2.0], "Double, then Multi");
+    let voiced = game.world().journal().iter().filter(|e| e.line.contains("sfx voice-")).count();
+    assert_eq!(voiced, 1, "Double is only a sticker");
+}
+
+#[test]
+fn kills_far_apart_make_no_spree() {
+    let mut game = start();
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(600.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(2000.0);
+    spawn_trooper(game.world_mut(), Vec3::new(2.5, 10.3, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(600.0);
+    assert_eq!(game.world().published("spreeId"), Some(exact_game::Value::Number(0.0)));
+}
+
+#[test]
+fn landed_troopers_run_to_the_line_beside_the_turret_nearest_first() {
+    let mut game = start();
+    land(&mut game, &[3.6, 2.4]);
+    game.run(2500.0);
+    let mut xs: Vec<f32> =
+        game.world().query::<(&Transform, &Trooper)>().iter().map(|(_, (pose, _))| pose.position.x).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!((xs[0] - 1.8).abs() < 0.01 && (xs[1] - 2.35).abs() < 0.01, "{xs:?}");
 }

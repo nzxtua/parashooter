@@ -13,6 +13,24 @@ keyframes pop
   from scale=1.35 opacity=0.4
   to scale=1 opacity=1
 
+keyframes callout
+  0% opacity=0 scale=1.14
+  10% opacity=1 scale=1
+  84% opacity=1 scale=1 translate="0px 0px"
+  100% opacity=0 scale=1 translate="0px -12px"
+
+keyframes wingL
+  from opacity=0 translate="28px 0px"
+  to opacity=1 translate="0px 0px"
+
+keyframes wingR
+  from opacity=0 translate="-28px 0px"
+  to opacity=1 translate="0px 0px"
+
+keyframes flare
+  from opacity=0.85
+  to opacity=0
+
 keyframes rise
   from opacity=0 translate="0px 12px"
   to opacity=1 translate="0px 0px"
@@ -25,12 +43,29 @@ shape Hud
   reload: number
   storm: bool
   over: bool
+  spree: number
+  spreeId: number
 
 component Parashooter
   state playing = false
   state run = 1
   state paused = false
+  state settings = false
+  state master = 0.8 persist
+  state sfx = 0.3 persist
+  state voice = 1 persist
+  state haptics = true persist
+  state stickers = true persist
+  // The ten best Runs, best first, each kept as score × 1000 + wave.
+  state records: number[] = [] persist
+  state showRecords = false
+  // This Run's place on the table (0 is the top), or -1 off it.
+  state placed = -1
   resource hud = exactSurface("world") as shape Hud
+  derive best = match records.at(0) { case some(r) => floor(r / 1000), case none => 0 }
+  derive spreeText = match ["DOUBLE KILL", "MULTI KILL", "MEGA KILL", "ULTRA KILL", "MONSTER KILL", "OUTSTANDING!"].at(hud.spree - 1) { case some(t) => t, case none => "" }
+  derive spreeKills = match [2, 3, 5, 7, 10, 15].at(hud.spree - 1) { case some(n) => n, case none => 0 }
+  derive spreeColor = match ["#5ff2ff", "#7dffb0", "#ffb86b", "#ff6b5a", "#ff3b6e", "#ffe27a"].at(hud.spree - 1) { case some(c) => c, case none => "#ffffff" }
   // The world reads the device's gravity as its tilt, for the scenery's parallax.
   // Without the sensor, or the permission the web asks for, the scenery holds still.
   mutation asked as shape MotionStatus
@@ -50,7 +85,54 @@ component Parashooter
     else
       send tilt = stopSensorInput(surface="world", sensor="gravity")
 
+  action openSettings
+    settings = true
+  action closeSettings
+    settings = false
+  action setMaster(value: number)
+    master = value
+  action setSfx(value: number)
+    sfx = value
+  action setVoice(value: number)
+    voice = value
+  action setHaptics(on: bool)
+    haptics = on
+  action setStickers(on: bool)
+    stickers = on
+
+  action openRecords
+    showRecords = true
+  action closeRecords
+    showRecords = false
+
+  // The world's presentation events: a haptic kind to play, or the Run's end.
+  action heard(text: string)
+    if text == "over" and hud.score > 0
+      let entry = hud.score * 1000 + min(hud.wave, 999)
+      let rank = records.filter(r => r >= entry).length
+      records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
+      placed = rank < 10 ? rank : -1
+    if haptics and text == "haptic:heavy"
+      haptic("impact-heavy")
+    if haptics and text == "haptic:medium"
+      haptic("impact-medium")
+    if haptics and text == "haptic:light"
+      haptic("impact-light")
+
+  // Leave the Run for the title; what it scored still goes on the table.
+  action quit
+    if hud.score > 0
+      let entry = hud.score * 1000 + min(hud.wave, 999)
+      let rank = records.filter(r => r >= entry).length
+      records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
+      placed = rank < 10 ? rank : -1
+    playing = false
+    paused = false
+    run = run + 1
+    send tilt = stopSensorInput(surface="world", sensor="gravity")
+
   action again
+    placed = -1
     run = run + 1
     paused = false
     send tilt = startSensorInput(surface="world", sensor="gravity", frequency=60, referenceFrame="screen")
@@ -58,7 +140,7 @@ component Parashooter
   view
     main width="100%" height="100%" background-color="#070b1f" color="#e8f4ff" font-family="Chakra Petch" orientationlock="portrait"
       // The world is mounted, paused, behind the title, so the renderer is warm at the first touch.
-      canvas surface=world(seed=run, paused=(paused or not playing)) testId="world" aria-label="Game" width="100%" height="100%" position="relative"
+      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=master, sfx=sfx, voice=voice) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
         if playing and not hud.over
           row position="absolute" top=0 left=0 right=0 padding=16 align-items="flex-start" justify-content="space-between" pointer-events="none"
             column gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-left="3px solid #5ff2ff"
@@ -68,6 +150,8 @@ component Parashooter
               column align-items="flex-end" gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-right="3px solid #ffb86b"
                 text "WAVE" font-size=11 font-weight=600 letter-spacing=3 color="#c8a07f"
                 text `${hud.wave}` testId="wave" font-size=22 font-weight=700 font-variant-numeric="tabular-nums" color="#ffd7a8"
+              button press=openSettings testId="settings" aria-label="Settings" width=48 height=48 border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff66" pointer-events="auto"
+                text "⚙" font-size=20 color="#5ff2ff"
               button press=togglePause testId="pause" aria-label=(paused ? "Resume" : "Pause") width=48 height=48 border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff66" pointer-events="auto"
                 text (paused ? "▶" : "II") font-size=18 font-weight=700 color="#5ff2ff"
           if hud.combo > 1
@@ -79,6 +163,21 @@ component Parashooter
             else
               text `${hud.ammo}` testId="ammo" font-size=24 font-weight=700 font-variant-numeric="tabular-nums" color=(hud.ammo <= 10 ? "#ff7a6a" : "#e8f4ff")
               text "/50" font-size=13 font-weight=600 color="#7fb4c8"
+          if stickers and hud.spree > 0
+            // Keyed by the count shown, so each new level pops in afresh.
+            for id in [hud.spreeId] key=id
+              column position="absolute" left=0 right=0 top="13%" align-items="center" gap=6 pointer-events="none" testId="spree" animation="callout 1400ms cubic-bezier(.22,1,.36,1) forwards"
+                row gap=4
+                  for i in [1, 2, 3, 4, 5, 6] key=i
+                    box width=14 height=3 border-radius=1 background-color=(i <= hud.spree ? spreeColor : "#e8f4ff26")
+                row align-items="center" gap=10
+                  box width=40 height=2 background-image=`linear-gradient(90deg, ${spreeColor}00, ${spreeColor})` animation="wingL 380ms cubic-bezier(.22,1,.36,1) both"
+                  box position="relative" padding="6px 16px" border-radius=2 background-color="#05101cc0" border-left-width=3 border-right-width=3 border-left-style="solid" border-right-style="solid" border-left-color=spreeColor border-right-color=spreeColor
+                    if hud.spree >= 3
+                      box position="absolute" inset=0 background-color=spreeColor animation="flare 450ms ease-out forwards"
+                    text spreeText testId="spree-text" position="relative" font-size=(18 + 2 * hud.spree) font-weight=700 letter-spacing=5 color="#f4fbff" white-space="nowrap" text-shadow=`0 0 14px ${spreeColor}`
+                  box width=40 height=2 background-image=`linear-gradient(90deg, ${spreeColor}, ${spreeColor}00)` animation="wingR 380ms cubic-bezier(.22,1,.36,1) both"
+                text `${spreeKills} CONFIRMED` font-size=10 font-weight=600 letter-spacing=4 color=spreeColor
           if hud.storm
             row position="absolute" left=0 right=0 top="18%" justify-content="center" pointer-events="none"
               row padding="8px 16px" border-radius=4 background-color="#05101cc0" border-left="3px solid #ff5a4a" border-right="3px solid #ff5a4a"
@@ -89,9 +188,79 @@ component Parashooter
               text "PARASHOOTER" font-size=42 font-weight=700 letter-spacing=6 color="#e8f4ff" text-shadow="0 0 18px #5ff2ff88"
               text "HOLD THE SKY" font-size=13 font-weight=600 letter-spacing=8 color="#7fb4c8"
               text "TOUCH TO DEPLOY" animation="blink 700ms ease-in-out infinite alternate" font-size=16 font-weight=700 letter-spacing=4 color="#ffb86b"
+        if not playing
+          button press=openRecords testId="title-records" aria-label="Records" position="absolute" top=16 left=16 height=48 padding="0 14px" border-radius=4 background-color="#05101c8c" border="1px solid #ffb86b66"
+            row gap=8 align-items="center"
+              text "★" font-size=16 color="#ffb86b"
+              text (best > 0 ? `${best}` : "RECORDS") font-size=13 font-weight=700 letter-spacing=2 color="#ffd7a8" font-variant-numeric="tabular-nums"
+        if not playing
+          button press=openSettings testId="title-settings" aria-label="Settings" position="absolute" top=16 right=16 width=48 height=48 border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff66"
+            text "⚙" font-size=20 color="#5ff2ff"
+        if playing and paused and not hud.over
+          column position="absolute" inset=0 align-items="center" justify-content="center" background-color="#070b1fd9" testId="pause-menu"
+            column gap=12 width="76%" max-width=300 align-items="stretch" animation="rise 250ms ease-out"
+              text "PAUSED" font-size=22 font-weight=700 letter-spacing=8 color="#e8f4ff" text-align="center" text-shadow="0 0 14px #5ff2ff66" padding="0 0 10px 0"
+              button press=togglePause autofocus testId="resume" aria-label="Resume" padding="14px 0" border-radius=4 background-color="#5ff2ff22" border="1px solid #5ff2ff"
+                text "RESUME" font-size=15 font-weight=700 letter-spacing=5 color="#5ff2ff"
+              button press=openRecords testId="pause-records" aria-label="Records" padding="12px 0" border-radius=4 background-color="#ffb86b14" border="1px solid #ffb86b88"
+                text (best > 0 ? `★ RECORDS · ${best}` : "★ RECORDS") font-size=13 font-weight=700 letter-spacing=4 color="#ffd7a8"
+              button press=openSettings testId="pause-settings" aria-label="Settings" padding="12px 0" border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff55"
+                text "⚙ SETTINGS" font-size=13 font-weight=700 letter-spacing=4 color="#7fb4c8"
+              button press=quit testId="quit" aria-label="Quit to title" padding="12px 0" border-radius=4 background-color="#ff5a4a14" border="1px solid #ff5a4a88"
+                text "QUIT TO TITLE" font-size=13 font-weight=700 letter-spacing=4 color="#ff8a7a"
+        if settings
+          column position="absolute" inset=0 align-items="center" justify-content="center" background-color="#070b1fd9" testId="settings-panel"
+            column gap=18 width="86%" max-width=360 padding=22 border-radius=6 background-color="#0b1830" border="1px solid #5ff2ff44" animation="rise 250ms ease-out"
+              text "SETTINGS" font-size=18 font-weight=700 letter-spacing=6 color="#e8f4ff"
+              column gap=6
+                row justify-content="space-between"
+                  text "MASTER" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                  text `${round(master * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=master input=setMaster aria-label="Master volume" testId="master" accent-color="#5ff2ff" width="100%"
+              column gap=6
+                row justify-content="space-between"
+                  text "EFFECTS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                  text `${round(sfx * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=sfx input=setSfx aria-label="Effects volume" testId="sfx" accent-color="#5ff2ff" width="100%"
+              column gap=6
+                row justify-content="space-between"
+                  text "ANNOUNCER" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                  text `${round(voice * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=voice input=setVoice aria-label="Announcer volume" testId="voice" accent-color="#5ff2ff" width="100%"
+              row justify-content="space-between" align-items="center"
+                text "HAPTICS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                input type="checkbox" checked=haptics change=setHaptics aria-label="Haptics" testId="haptics" accent-color="#5ff2ff"
+              row justify-content="space-between" align-items="center"
+                text "SPREE STICKERS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                input type="checkbox" checked=stickers change=setStickers aria-label="Spree stickers" testId="stickers" accent-color="#5ff2ff"
+              button press=closeSettings testId="close-settings" aria-label="Done" padding="12px 0" border-radius=4 background-color="#5ff2ff22" border="1px solid #5ff2ff"
+                text "DONE" font-size=14 font-weight=700 letter-spacing=4 color="#5ff2ff"
+        if showRecords
+          column position="absolute" inset=0 align-items="center" justify-content="center" background-color="#070b1fd9" testId="records-panel"
+            column gap=14 width="86%" max-width=360 padding=22 border-radius=6 background-color="#0b1830" border="1px solid #ffb86b44" animation="rise 250ms ease-out"
+              text "RECORDS" font-size=18 font-weight=700 letter-spacing=6 color="#e8f4ff"
+              if records.length == 0
+                text "NO RUNS YET. HOLD THE SKY." testId="records-empty" font-size=12 font-weight=600 letter-spacing=2 color="#7fb4c8" padding="18px 0"
+              else
+                column gap=2
+                  row padding="0 10px" justify-content="space-between"
+                    text "#" width=28 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                    text "SCORE" flex-grow=1 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                    text "WAVE" font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                  for r, i in records key=i
+                    row padding="8px 10px" align-items="baseline" border-radius=3 background-color=(i == placed ? "#ffb86b26" : (i % 2 == 0 ? "#ffffff08" : "#00000000")) border-left=(i == placed ? "3px solid #ffb86b" : "3px solid #00000000") testId=`record-${i}`
+                      text `${i + 1}` width=28 font-size=13 font-weight=700 color=(i == 0 ? "#ffd7a8" : "#7fb4c8") font-variant-numeric="tabular-nums"
+                      text `${floor(r / 1000)}` flex-grow=1 font-size=(i == 0 ? 20 : 16) font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                      text `${r % 1000}` font-size=13 font-weight=600 color="#c8a07f" font-variant-numeric="tabular-nums"
+              button press=closeRecords testId="close-records" aria-label="Done" padding="12px 0" border-radius=4 background-color="#ffb86b1a" border="1px solid #ffb86b"
+                text "DONE" font-size=14 font-weight=700 letter-spacing=4 color="#ffb86b"
         if playing and hud.over
           button press=again autofocus testId="again" aria-label="Touch to play again" position="absolute" inset=0 background-color="#070b1fcc"
             column align-items="center" gap=12 animation="rise 500ms ease-out"
               text "TURRET DOWN" font-size=18 font-weight=700 letter-spacing=6 color="#ff5a4a" text-shadow="0 0 12px #ff3b3b"
               text `${hud.score}` testId="final-score" font-size=68 font-weight=700 font-variant-numeric="tabular-nums" text-shadow="0 0 20px #5ff2ff88"
+              if placed == 0
+                text "★ NEW RECORD" testId="new-record" animation="pop 400ms ease-out" font-size=16 font-weight=700 letter-spacing=4 color="#ffd7a8" text-shadow="0 0 12px #ffb86b"
+              else
+                text (placed > 0 ? `#${placed + 1} ON THE BOARD · BEST ${best}` : `BEST ${best}`) font-size=12 font-weight=600 letter-spacing=3 color="#c8a07f"
               text "TOUCH TO PLAY AGAIN" animation="blink 700ms ease-in-out infinite alternate" font-size=15 font-weight=700 letter-spacing=4 color="#ffb86b"

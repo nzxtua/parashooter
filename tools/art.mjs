@@ -168,15 +168,8 @@ const art = {
     ${seam('M8 30 L102 30 M55 30 L55 102')}
     ${rivets([[14, 14], [96, 14], [14, 96], [96, 96], [14, 55], [96, 55]], 2.4)}
     <rect x="48" y="12" width="14" height="14" rx="2" fill="#8a8f86" filter="url(#chrome)"/>`),
-  // The ammo gauge beside the Turret: a white bar the game tints and scales,
-  // under a brushed-steel frame of ten cells.
+  // A white bar the game tints and scales.
   'bar': svg(32, 128, `<rect width="32" height="128" fill="#fff"/>`),
-  'gauge': svg(48, 200, `
-    <defs><linearGradient id="steelv" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5a6068"/><stop offset="0.35" stop-color="#e4e8ec"/><stop offset="0.6" stop-color="#8a9098"/><stop offset="1" stop-color="#3a3f46"/></linearGradient></defs>
-    <g filter="url(#chrome)">
-      <path fill="url(#steelv)" fill-rule="evenodd" d="M0 8 Q0 0 8 0 L40 0 Q48 0 48 8 L48 192 Q48 200 40 200 L8 200 Q0 200 0 192 Z M8 8 L40 8 L40 192 L8 192 Z"/>
-      ${range(9).map(i => `<rect x="8" y="${f1(8 + (i + 1) * 18.4 - 1.5)}" width="32" height="3" fill="#6a7078"/>`).join('')}
-    </g>`),
 };
 
 const only = process.argv.slice(2);

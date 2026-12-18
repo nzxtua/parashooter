@@ -10,3 +10,4 @@
 !/assets/fonts/
 /.baked-assets.json
 /node_modules/
+/.exact/checkout
