@@ -8,6 +8,8 @@
 /app.contract.d.ts
 /assets/*
 !/assets/fonts/
+!/assets/icon.png
 /.baked-assets.json
 /node_modules/
 /.exact/checkout
+/dist-windows/

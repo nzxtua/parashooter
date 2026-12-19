@@ -6,7 +6,12 @@
       "crate": "parashooter-data",
       "type": "ParashooterData"
     },
-    "audio": true
+    "audio": true,
+    "look": {
+      "silence": [
+        "near-black"
+      ]
+    }
   },
   "icons": [
     {
