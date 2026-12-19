@@ -1,6 +1,6 @@
 use exact_game::{Environment, InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
-    BOMBER_EVERY, Chute, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Options, Parashooter, Run, Shot, spawn_trooper};
+    BOMBER_EVERY, Chute, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Run, Shot, spawn_quad, spawn_trooper};
 
 fn start() -> Sim<Parashooter> {
     let mut game: Sim<Parashooter> = sim_with_art!(Options {
@@ -115,6 +115,32 @@ fn a_helicopter_drops_a_trooper_that_lands() {
     game.run(20_000.0);
     let run = game.world().resource::<Run>();
     assert!(run.left + run.right > 0);
+}
+
+#[test]
+fn a_shot_destroys_a_missile_for_its_points() {
+    let mut game = start();
+    game.world_mut().spawn((
+        Transform::at(0.0, 16.0, 0.0),
+        Missile {
+            velocity_x: 0.0,
+            points: 40,
+            reach: [0.8, 0.3],
+        },
+    ));
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(700.0);
+    assert_eq!(game.world().resource::<Run>().score, 40);
+}
+
+#[test]
+fn missiles_cross_the_sky_from_the_second_wave() {
+    let mut game = start();
+    let missiles = |game: &Sim<Parashooter>| game.world().count::<Missile>(|_| true);
+    survive(&mut game, WAVE_S + CALM_S - 0.5);
+    assert_eq!(missiles(&game), 0);
+    survive(&mut game, 1.0);
+    assert!(missiles(&game) >= 1);
 }
 
 #[test]
@@ -253,7 +279,7 @@ fn shoot_up(game: &mut Sim<Parashooter>) {
 #[test]
 fn a_bomb_that_reaches_the_turret_ends_the_run() {
     let mut game = start();
-    spawn_bomb(game.world_mut(), Vec3::new(0.0, 8.0, 0.0));
+    spawn_bomb(game.world_mut(), Vec3::new(0.0, 8.0, 0.0), 1.0);
     game.run(3000.0);
     assert!(game.world().resource::<Run>().over);
 }
@@ -261,12 +287,35 @@ fn a_bomb_that_reaches_the_turret_ends_the_run() {
 #[test]
 fn a_shot_bomb_spares_the_turret() {
     let mut game = start();
-    spawn_bomb(game.world_mut(), Vec3::new(0.0, 14.0, 0.0));
+    spawn_bomb(game.world_mut(), Vec3::new(0.0, 14.0, 0.0), 1.0);
     shoot_up(&mut game);
     game.run(6000.0);
     let world = game.world();
     assert!(!world.resource::<Run>().over);
     assert_eq!(world.count::<Bomb>(|_| true), 0);
+}
+
+#[test]
+fn a_quadcopter_hovers_over_the_turret_and_its_bomb_ends_the_run() {
+    let mut game = start();
+    spawn_quad(game.world_mut(), 1.0, 10.0, 0.0);
+    game.run(6000.0);
+    assert_eq!(game.world().count::<Bomb>(|_| true), 0, "it hovers before the drop");
+    game.run(6000.0);
+    assert!(game.world().resource::<Run>().over);
+}
+
+#[test]
+fn a_quadcopter_shot_while_hovering_never_drops() {
+    let mut game = start();
+    spawn_quad(game.world_mut(), 1.0, 10.0, 0.0);
+    game.run(6000.0);
+    shoot_up(&mut game);
+    game.run(6000.0);
+    let world = game.world();
+    assert!(!world.resource::<Run>().over);
+    assert_eq!(world.count::<Quad>(|_| true), 0);
+    assert_eq!(world.resource::<Run>().score, 25);
 }
 
 #[test]

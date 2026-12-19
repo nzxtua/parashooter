@@ -1,5 +1,5 @@
 // Renders Parashooter's hand-built art from SVG to PNG: the sky, stars, sun,
-// parachutes, rotor, crate, flash and gauge. The rest is painted: tools/cutout.mjs.
+// rotor, crate, flash and gauge. The rest is painted: tools/cutout.mjs.
 // Run: bun tools/art.mjs [name …]   → writes art/textures/*.png (all, or those named)
 // Scenery is painted in daylight colours; the game tints it for the time of day.
 // Neon parts are white masks that the game tints with HDR colours so they bloom.
@@ -71,42 +71,6 @@ const rivets = (points, r = 2) => points.map(([x, y]) => `<circle cx="${f1(x)}" 
 const seam = (d, w = 1.4) =>
   `<path fill="none" stroke="#000" stroke-opacity="0.45" stroke-width="${w}" d="${d}"/><path fill="none" stroke="#fff" stroke-opacity="0.18" stroke-width="${w * 0.8}" transform="translate(0.8 1)" d="${d}"/>`;
 
-const CANOPY = 'M14 70 C14 24 56 6 100 6 C144 6 186 24 186 70 C170 62 156 62 142 70 C128 62 114 62 100 70 C86 62 72 62 58 70 C44 62 30 62 14 70 Z';
-const LINES = 'M14 68 L100 146 M36 64 L100 146 M58 70 L100 146 M79 64 L100 146 M100 70 L100 146 M121 64 L100 146 M142 70 L100 146 M164 64 L100 146 M186 68 L100 146';
-const HOLE = 'M64 26 L78 18 L86 30 L100 22 L98 40 L108 50 L90 52 L82 62 L72 48 L58 46 L66 36 Z';
-// The canopy's gores: seams from the apex to the rim, each panel puffed out.
-const SEAMS = [14, 36, 58, 79, 100, 121, 142, 164, 186];
-const canopy = (hole) => `
-  <defs>
-    <radialGradient id="silk" cx="0.42" cy="0.12" r="0.95"><stop offset="0" stop-color="#b4ba8c"/><stop offset="0.55" stop-color="#7f875d"/><stop offset="1" stop-color="#4a5034"/></radialGradient>
-    <clipPath id="dome"><path d="${CANOPY}"/></clipPath>
-    ${hole ? `<mask id="hole"><rect width="200" height="150" fill="#fff"/><path fill="#000" d="${HOLE}"/></mask>` : ''}
-  </defs>
-  <path fill="none" stroke="#2e3224" stroke-width="1.1" opacity="0.85" d="${LINES}"/>
-  <g ${hole ? 'mask="url(#hole)"' : ''}>
-    <g filter="url(#canvas)">
-      <path fill="url(#silk)" d="${CANOPY}"/>
-      <g clip-path="url(#dome)">
-        ${SEAMS.slice(0, -1).map((x, i) => {
-          const m = (x + SEAMS[i + 1]) / 2, bend = (m - 100) * 0.5;
-          return `<path fill="none" stroke="#e6ecc6" stroke-opacity="0.22" stroke-width="8" filter="url(#blur4)" d="M${100 + bend * 0.1} 10 C${100 + bend} 14 ${m} 34 ${m} 66"/>`;
-        }).join('')}
-        ${SEAMS.map(x => {
-          const bend = (x - 100) * 0.62;
-          return `<path fill="none" stroke="#2f3521" stroke-opacity="0.7" stroke-width="1.6" d="M100 6 C${100 + bend} 8 ${x} 30 ${x} 72"/>`;
-        }).join('')}
-        <path fill="none" stroke="#3a4029" stroke-width="5" opacity="0.6" d="M14 70 C30 62 44 62 58 70 C72 62 86 62 100 70 C114 62 128 62 142 70 C156 62 170 62 186 70"/>
-        <path fill="none" stroke="#2a2f1e" stroke-width="2" opacity="0.4" d="M30 36 C60 30 80 40 96 34 M110 26 C130 34 150 28 170 40"/>
-        <ellipse cx="100" cy="9" rx="9" ry="4" fill="#3d4330"/>
-      </g>
-    </g>
-  </g>
-  ${hole ? `
-    <path fill="none" stroke="#24281a" stroke-width="2.4" d="${HOLE}"/>
-    <path fill="none" stroke="#c9cfa8" stroke-width="1" opacity="0.6" d="M66 36 L62 40 M78 18 L76 12 M98 40 L104 42 M82 62 L80 68 M72 48 L68 54"/>
-    <path fill="#6b7350" filter="url(#canvas)" d="M78 58 L90 52 L95 90 L86 84 Z"/>
-    <path fill="#565d3f" d="M120 30 L131 45 L128 57 L122 44 Z"/>` : ''}`;
-
 const art = {
   // The horizon glow, a white ramp the game tints with the time of day. Its
   // foot, behind the ground, stays clear: the sampler wraps it onto the top.
@@ -145,15 +109,6 @@ const art = {
       <path fill="url(#blade)" d="M8 18 L340 16 L360 16 L692 18 L692 23 L360 24 L340 24 L8 23 Z"/>
       <rect x="332" y="11" width="36" height="18" rx="5" fill="#4a4c46"/>
     </g>`),
-  'chute': svg(200, 150, canopy(false)),
-  'chute-rim': svg(200, 150, `
-    <path fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" d="${CANOPY}"/>`),
-  // Shot through: a ragged hole and a hanging flap.
-  'chute-torn': svg(200, 150, canopy(true)),
-  'chute-rim-torn': svg(200, 150, `
-    <defs><mask id="hole"><rect width="200" height="150" fill="#fff"/><path fill="#000" stroke="#000" stroke-width="10" d="${HOLE}"/></mask></defs>
-    <path mask="url(#hole)" fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" d="${CANOPY}"/>
-    <path fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" d="${HOLE}"/>`),
   // A soft white dot, tinted by Combo, the shot's flash and the afterburner.
   'muzzle': svg(64, 64, `
     <defs><radialGradient id="dot"><stop offset="0" stop-color="#fff"/><stop offset="0.4" stop-color="#fff" stop-opacity="0.7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>

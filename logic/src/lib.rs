@@ -132,6 +132,40 @@ const BOMBER_S: f32 = 10.0;
 const BOMBER_Y: f32 = 18.4;
 const BOMBER_SPEED: f32 = 4.0;
 const BOMB_SPEED: f32 = 2.6;
+/// Missiles cross the sky from this Wave on, at random heights and gaps.
+const MISSILE_FROM_WAVE: u32 = 2;
+const MISSILE_GAP_S: std::ops::Range<f32> = 6.0..11.0;
+const MISSILE_Y: std::ops::Range<f32> = 9.0..15.0;
+/// What crosses the sky: a cruise missile, a faster rocket that is worth more,
+/// and a slow Shahed drone on a buzzing piston engine.
+struct MissileKind {
+    art: &'static str,
+    /// Width and height in world units, from the pictures' proportions. In
+    /// scale with the jet (18 m) and the helicopter (16 m), only the smallest
+    /// are drawn larger than life, so a phone can still hit them.
+    size: [f32; 2],
+    speed: f32,
+    points: u32,
+    /// A rocket motor: an afterburner flame and a smoke trail.
+    jet: bool,
+    sound: &'static str,
+}
+const MISSILES: [MissileKind; 3] = [
+    MissileKind { art: "cruise.tex", size: [1.9, 0.39], speed: 4.6, points: 30, jet: true, sound: "jet" },
+    MissileKind { art: "rocket.tex", size: [1.8, 0.33], speed: 6.4, points: 40, jet: true, sound: "jet" },
+    MissileKind { art: "shahed.tex", size: [1.2, 0.59], speed: 2.6, points: 20, jet: false, sound: "moped" },
+];
+/// Quadcopters come from this Wave on, one at a time: each flies over the
+/// Turret, hovers, and drops a small bomb.
+const QUAD_FROM_WAVE: u32 = 3;
+const QUAD_GAP_S: std::ops::Range<f32> = 14.0..20.0;
+const QUAD_Y: std::ops::Range<f32> = 9.5..11.5;
+const QUAD_SIZE: [f32; 2] = [1.0, 0.42];
+const QUAD_SPEED: f32 = 2.2;
+const QUAD_HOVER_S: f32 = 2.5;
+/// Bombs drawn at these scales of bomb.tex; both keep the same generous reach.
+const BOMBER_BOMB: f32 = 0.75;
+const QUAD_BOMB: f32 = 0.3;
 /// A helicopter drops a Crate instead of a Trooper this often.
 const CRATE_CHANCE: f32 = 0.12;
 const CRATE_FALL: f32 = 1.4;
@@ -269,6 +303,27 @@ pub struct Bomber {
 }
 #[derive(Default, Component)]
 pub struct Bomb;
+/// A missile crossing the sky; shooting it scores its points.
+#[derive(Default, Component)]
+pub struct Missile {
+    pub velocity_x: f32,
+    pub points: u32,
+    /// Half its width and height, where a shot hits it.
+    pub reach: [f32; 2],
+}
+/// A quadcopter on its way to hover over the Turret, then away.
+#[derive(Default, Component)]
+pub struct Quad {
+    /// The side it came from, -1 left, 1 right.
+    pub from: f32,
+    pub hover_x: f32,
+    /// Its height, under the bob.
+    pub y: f32,
+    pub velocity_x: f32,
+    /// Seconds it has hovered.
+    pub hovered: f32,
+    pub dropped: bool,
+}
 /// The light that warns of a bomber, at the edge it enters from.
 #[derive(Default, Component)]
 pub struct Warning {
@@ -350,6 +405,9 @@ pub struct Run {
     barrel: u32,
     fired: [Option<u64>; 2],
     next_heli: u64,
+    /// When the next missile is due.
+    next_missile: u64,
+    next_quad: u64,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Debug, Data)]
@@ -399,6 +457,11 @@ impl Game for Parashooter {
         "muzzle.tex",
         "crate.tex",
         "bomb.tex",
+        "cruise.tex",
+        "rocket.tex",
+        "shahed.tex",
+        "quad.tex",
+        "quad-empty.tex",
         "icon-slow.tex",
         "icon-triple.tex",
         "icon-shock.tex",
@@ -438,6 +501,8 @@ impl Game for Parashooter {
         w.register::<Charge>();
         w.register::<Bomber>();
         w.register::<Bomb>();
+        w.register::<Missile>();
+        w.register::<Quad>();
         w.register::<Warning>();
         w.register::<Crate>();
         w.register::<Ring>();
@@ -572,6 +637,8 @@ impl Game for Parashooter {
         turret(w, input);
         shots(w);
         helis(w);
+        missiles(w);
+        quads(w);
         troopers(w);
         poses(w);
         queue(w);
@@ -652,6 +719,31 @@ fn sounds(w: &mut World) {
                 .seconds(2.)
                 .gain(0.35)
                 .layer(Synth::saw(160.).lowpass_hz(500.).sustain(1.).seconds(2.).gain(0.05))
+                .looped(),
+        ),
+        // The Shahed's two-stroke: a coarse low buzz, two saws beating a little apart.
+        (
+            "moped",
+            Synth::saw(92.)
+                .lowpass_hz(900.)
+                .sustain(1.)
+                .seconds(2.)
+                .gain(0.22)
+                .layer(Synth::saw(95.5).lowpass_hz(900.).sustain(1.).seconds(2.).gain(0.18))
+                .layer(Synth::square(46.).lowpass_hz(250.).sustain(1.).seconds(2.).gain(0.08))
+                .looped(),
+        ),
+        // A quadcopter's four small props: a thin, high whine.
+        (
+            "whine",
+            Synth::saw(212.)
+                .highpass_hz(150.)
+                .lowpass_hz(1800.)
+                .sustain(1.)
+                .seconds(2.)
+                .gain(0.06)
+                .layer(Synth::saw(217.).highpass_hz(150.).lowpass_hz(1800.).sustain(1.).seconds(2.).gain(0.05))
+                .layer(Synth::noise().highpass_hz(900.).lowpass_hz(1600.).sustain(1.).seconds(2.).gain(0.02))
                 .looped(),
         ),
         // A canopy ripping: a buzzing low saw, high-passed to its edges, rising.
@@ -1168,6 +1260,18 @@ fn shots(w: &mut World) {
                 explode(w, at, 0.9);
                 w.emit("haptic:heavy");
             }
+            Hit::Missile(e, points) => {
+                w.despawn(e);
+                w.resource_mut::<Run>().hit(tick, points);
+                kill(w);
+                explode(w, at, 0.8);
+            }
+            Hit::Quad(e) => {
+                w.despawn(e);
+                w.resource_mut::<Run>().hit(tick, 25);
+                kill(w);
+                explode(w, at, 0.6);
+            }
             Hit::Crate(e, bonus) => {
                 w.despawn(e);
                 burst(w, at, [4.0, 4.0, 4.0], SMOKE, 24);
@@ -1185,6 +1289,8 @@ enum Hit {
     Chute(Entity),
     Bomber(Entity),
     Bomb(Entity),
+    Missile(Entity, u32),
+    Quad(Entity),
     Crate(Entity, Bonus),
 }
 
@@ -1216,6 +1322,18 @@ fn target_at(w: &World, at: Vec3) -> Option<Hit> {
             return Some(Hit::Heli(e));
         }
     }
+    for (e, (pose, missile)) in w.query::<(&Transform, &Missile)>().iter() {
+        let d = at - pose.position;
+        if d.x.abs() < missile.reach[0] && d.y.abs() < missile.reach[1] {
+            return Some(Hit::Missile(e, missile.points));
+        }
+    }
+    for (e, (pose, _)) in w.query::<(&Transform, &Quad)>().iter() {
+        let d = at - pose.position;
+        if d.x.abs() < 0.55 && d.y.abs() < 0.3 {
+            return Some(Hit::Quad(e));
+        }
+    }
     for (e, (pose, trooper)) in w.query::<(&Transform, &Trooper)>().iter() {
         if trooper.landed {
             continue;
@@ -1225,7 +1343,7 @@ fn target_at(w: &World, at: Vec3) -> Option<Hit> {
             return Some(Hit::Body(e));
         }
         // The parachute is a large target, so the skill shot is fair on a phone.
-        if !trooper.falling && d.x.abs() < 0.7 && (0.4..1.3).contains(&d.y) {
+        if !trooper.falling && d.x.abs() < 0.7 && (0.4..1.5).contains(&d.y) {
             return Some(Hit::Chute(e));
         }
     }
@@ -1264,7 +1382,7 @@ fn spawn_chute(w: &mut World, under: Entity, y: f32) {
     let chute = w.spawn((
         Parent(under),
         Transform::at(0.0, y, -0.05),
-        Sprite::new("chute.tex", [1.3, 0.98]),
+        Sprite::new("chute.tex", [1.3, 1.15]),
         Chute::default(),
         Daylit { strength: 0.6, haze: 0.0 },
     ));
@@ -1273,7 +1391,7 @@ fn spawn_chute(w: &mut World, under: Entity, y: f32) {
         Transform::at(0.0, 0.0, 0.02),
         Sprite {
             color: Color(RIM),
-            ..Sprite::new("chute-rim.tex", [1.3, 0.98])
+            ..Sprite::new("chute-rim.tex", [1.3, 1.15])
         },
         Rim,
     ));
@@ -1375,6 +1493,162 @@ fn helis(w: &mut World) {
     }
 }
 
+/// Send missiles across the sky from Wave 2: each a random kind, height and gap.
+fn missiles(w: &mut World) {
+    let tick = w.tick();
+    let (wave, into) = wave_at(tick);
+    if wave >= MISSILE_FROM_WAVE && into < WAVE_S && tick >= w.resource::<Run>().next_missile {
+        let gap = w.rand(MISSILE_GAP_S);
+        w.resource_mut::<Run>().next_missile = tick + ticks(gap);
+        let from = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
+        let kind = &MISSILES[(w.rand(0.0..MISSILES.len() as f32) as usize).min(MISSILES.len() - 1)];
+        let y = w.rand(MISSILE_Y);
+        spawn_missile(w, from, y, kind);
+    }
+
+    let dt = w.dt() * pace(w);
+    let mut gone = Vec::new();
+    for (e, (pose, missile)) in w.query::<(&mut Transform, &Missile)>().iter() {
+        pose.position.x += missile.velocity_x * dt;
+        let x = pose.position.x;
+        if x * missile.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
+            gone.push(e);
+        }
+    }
+    for e in gone {
+        w.despawn(e);
+    }
+}
+
+fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind) -> Entity {
+    let missile = w.spawn((
+        Transform::at(from * OFFSCREEN_X, y, 0.0),
+        Missile {
+            velocity_x: -from * kind.speed,
+            points: kind.points,
+            // A thin body is hard to hit on a phone, so its reach is never thinner.
+            reach: [kind.size[0] * 0.45, (kind.size[1] * 0.55).max(0.3)],
+        },
+        AudioSource::new(kind.sound).gain(0.0),
+        Spatial { rolloff_factor: 0.0, ..Spatial::default() },
+    ));
+    // The art faces left; flip it to fly right. The tail is on the far side.
+    let tail = from * kind.size[0] * 0.48;
+    w.spawn((
+        Parent(missile),
+        Transform::default(),
+        Sprite {
+            flip: [from < 0.0, false],
+            ..Sprite::new(kind.art, kind.size)
+        },
+        Daylit { strength: 0.6, haze: 0.0 },
+    ));
+    if !kind.jet {
+        return missile;
+    }
+    w.spawn((
+        Parent(missile),
+        Transform::at(tail, 0.0, 0.05),
+        Sprite {
+            color: Color([4.0, 2.0, 0.8, 1.0]),
+            ..Sprite::new("muzzle.tex", [kind.size[1] * 1.2, kind.size[1] * 0.6])
+        },
+        Afterburner,
+    ));
+    // Smoke stays where it was left, so the trail hangs behind the flight.
+    w.spawn((
+        Parent(missile),
+        Transform::at(tail, 0.0, -0.05),
+        WorldSpace::default(),
+        Emitter {
+            shape: Shape::Point,
+            rate: 30.0,
+            lifetime: 1.0,
+            speed: 0.2,
+            spread: 0.5,
+            drag: 1.0,
+            gravity: Vec3::new(0.0, 0.3, 0.0),
+            size: [0.14, 0.5],
+            color: [[0.85, 0.85, 0.82, 0.5], [0.4, 0.4, 0.4, 0.0]],
+            additive: false,
+            bound: [-6.0, -1.0, -1.0, 6.0, 1.0, 1.0],
+            ..Emitter::sparks()
+        },
+    ));
+    missile
+}
+
+/// Send a quadcopter from Wave 3, one at a time, clear of the bomber's run:
+/// it flies over the Turret, hovers, drops its bomb and turns back.
+fn quads(w: &mut World) {
+    let tick = w.tick();
+    let (wave, into) = wave_at(tick);
+    let bomber_near = wave % BOMBER_EVERY == 0 && into < BOMBER_S + 10.0;
+    let due = wave >= QUAD_FROM_WAVE && into < WAVE_S && !bomber_near && tick >= w.resource::<Run>().next_quad;
+    if due && w.count::<Quad>(|_| true) == 0 {
+        let gap = w.rand(QUAD_GAP_S);
+        w.resource_mut::<Run>().next_quad = tick + ticks(gap);
+        let from = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
+        let y = w.rand(QUAD_Y);
+        let hover_x = w.rand(-0.8..0.8);
+        spawn_quad(w, from, y, hover_x);
+    }
+
+    let dt = w.dt() * pace(w);
+    let t = tick as f32 / Parashooter::HZ as f32;
+    let mut gone = Vec::new();
+    let mut drops = Vec::new();
+    for (e, (pose, quad, sprite)) in w.query::<(&mut Transform, &mut Quad, &mut Sprite)>().iter() {
+        let x = pose.position.x;
+        // It brakes into the hover, and once the bomb is gone heads home.
+        let target = if quad.dropped {
+            quad.from * QUAD_SPEED
+        } else {
+            ((quad.hover_x - x) * 1.2).clamp(-QUAD_SPEED, QUAD_SPEED)
+        };
+        quad.velocity_x += (target - quad.velocity_x) * (3.0 * dt).min(1.0);
+        pose.position.x += quad.velocity_x * dt;
+        if quad.dropped {
+            quad.y += 0.6 * dt;
+        } else if (quad.hover_x - x).abs() < 0.08 {
+            quad.hovered += dt;
+            if quad.hovered >= QUAD_HOVER_S {
+                quad.dropped = true;
+                sprite.texture = "quad-empty.tex".into();
+                drops.push(Vec3::new(x, quad.y - 0.3, 0.0));
+            }
+        }
+        // It leans into its flight and bobs on the air it pushes down.
+        pose.position.y = quad.y + 0.06 * math::sin(t * 2.3 + quad.from);
+        pose.rotation = Quat::from_rotation_z(-0.12 * quad.velocity_x);
+        if quad.dropped && pose.position.x.abs() > OFFSCREEN_X {
+            gone.push(e);
+        }
+    }
+    for e in gone {
+        w.despawn(e);
+    }
+    for at in drops {
+        spawn_bomb(w, at, QUAD_BOMB);
+    }
+}
+
+pub fn spawn_quad(w: &mut World, from: f32, y: f32, hover_x: f32) -> Entity {
+    w.spawn((
+        Transform::at(from * OFFSCREEN_X, y, 0.0),
+        Quad {
+            from,
+            hover_x,
+            y,
+            ..Quad::default()
+        },
+        Sprite::new("quad.tex", QUAD_SIZE),
+        Daylit { strength: 0.6, haze: 0.0 },
+        AudioSource::new("whine").gain(0.0),
+        Spatial { rolloff_factor: 0.0, ..Spatial::default() },
+    ))
+}
+
 pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
     let trooper = w.spawn((
         Transform::at(at.x, at.y, 0.0),
@@ -1393,7 +1667,7 @@ pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
         Figure,
         Daylit { strength: 0.6, haze: 0.0 },
     ));
-    spawn_chute(w, trooper, 0.85);
+    spawn_chute(w, trooper, 0.93);
     trooper
 }
 
@@ -1823,18 +2097,19 @@ pub fn spawn_bomber(w: &mut World, from: f32) -> Entity {
     bomber
 }
 
-/// A painted bomb falling nose down, trailing smoke from its tail fin.
-pub fn spawn_bomb(w: &mut World, at: Vec3) -> Entity {
+/// A painted bomb falling nose down, trailing smoke from its tail fin:
+/// at scale 1 it is 1.4 long.
+pub fn spawn_bomb(w: &mut World, at: Vec3, scale: f32) -> Entity {
     let bomb = w.spawn((Transform::at(at.x, at.y, 0.0), Bomb));
     w.spawn((
         Parent(bomb),
         Transform::default(),
-        Sprite::new("bomb.tex", [0.39, 1.4]),
+        Sprite::new("bomb.tex", [0.39 * scale, 1.4 * scale]),
         Daylit { strength: 0.7, haze: 0.0 },
     ));
     w.spawn((
         Parent(bomb),
-        Transform::at(0.0, 0.7, -0.05),
+        Transform::at(0.0, 0.7 * scale, -0.05),
         WorldSpace::default(),
         Emitter {
             shape: Shape::Point,
@@ -1881,7 +2156,7 @@ fn bombers(w: &mut World) {
         }
     }
     for at in drops {
-        spawn_bomb(w, at);
+        spawn_bomb(w, at, BOMBER_BOMB);
     }
 
     let t = tick as f32 / Parashooter::HZ as f32;

@@ -139,6 +139,79 @@ const jobs = {
     const o = H.resize(H.crop(c, b), Math.round(320 * b.w / b.h), 320);
     return { tex: [['bomb', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
   }, u),
+  // Missiles and drones fly left, as the jet does; the quadcopter faces us.
+  // Their sprites are cut to their box.
+  ...Object.fromEntries([['cruise', 896], ['rocket', 896], ['shahed', 640]].map(([name, W]) => [name, (u) => page.evaluate(async ([u, name, W]) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), W, Math.round(W * b.h / b.w));
+    return { tex: [[name, H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, [u, name, W])])),
+  // The quadcopter, and a copy without the bomb it carries, for after the drop.
+  quad: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const W = 512, Hh = Math.round(W * b.h / b.w);
+    const o = H.resize(H.crop(c, b), W, Hh);
+    // The bomb and its rack, in the source's pixels.
+    c.getContext('2d').clearRect(570, 465, 205, 78);
+    return { tex: [['quad', H.png(o)], ['quad-empty', H.png(H.resize(H.crop(c, b), W, Hh))]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
+  // The painted parachute, cut above its straps (the Trooper's figure carries
+  // those). A neon rim traces the canopy's edge, and a torn copy has a star hole.
+  chute: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const cut = 850;
+    const t = H.make(b.w, cut - b.y0);
+    t.getContext('2d').drawImage(c, b.x0, b.y0, b.w, cut - b.y0, 0, 0, b.w, cut - b.y0);
+    const k = H.bbox(t);
+    const o = H.resize(H.crop(t, k, 2), 640, Math.round(640 * (k.h + 4) / (k.w + 4)));
+    const W = o.width, Hh = o.height;
+    const holed = H.make(W, Hh);
+    const hg = holed.getContext('2d');
+    hg.drawImage(o, 0, 0);
+    hg.globalCompositeOperation = 'destination-out';
+    hg.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? 0.045 * W : 0.1 * W;
+      const x = W / 2 + Math.cos(a) * rad, y = 0.2 * Hh + Math.sin(a) * rad;
+      if (i) hg.lineTo(x, y); else hg.moveTo(x, y);
+    }
+    hg.closePath();
+    hg.fill();
+    // Only the canopy glows: its solid interior, near where it is not solid.
+    // Lines are too thin to be solid, so they stay plain.
+    const disk = (r) => {
+      const out = [];
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (dx * dx + dy * dy <= r * r) out.push([dx, dy]);
+      return out;
+    };
+    const rim = (src) => {
+      const d = src.getContext('2d').getImageData(0, 0, W, Hh).data;
+      const at = (x, y) => x >= 0 && y >= 0 && x < W && y < Hh && d[(y * W + x) * 4 + 3] >= 128;
+      const inner = disk(4), near = disk(6);
+      const solid = new Uint8Array(W * Hh);
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) solid[y * W + x] = inner.every(([dx, dy]) => at(x + dx, y + dy)) ? 1 : 0;
+      const out = H.make(W, Hh);
+      const og = out.getContext('2d');
+      const im = og.createImageData(W, Hh);
+      const e = im.data;
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+        if (!solid[y * W + x]) continue;
+        if (near.some(([dx, dy]) => { const X = x + dx, Y = y + dy; return X < 0 || Y < 0 || X >= W || Y >= Hh || !solid[Y * W + X]; })) {
+          const i = (y * W + x) * 4;
+          e[i] = e[i + 1] = e[i + 2] = e[i + 3] = 255;
+        }
+      }
+      og.putImageData(im, 0, 0);
+      return out;
+    };
+    return {
+      tex: [['chute', H.png(o)], ['chute-rim', H.png(rim(o))], ['chute-torn', H.png(holed)], ['chute-rim-torn', H.png(rim(holed))]],
+      meta: { size: [W, Hh] },
+    };
+  }, u),
   // The ammo gauge's housing; the game lights cells in its dark window.
   'ammo-panel': (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
