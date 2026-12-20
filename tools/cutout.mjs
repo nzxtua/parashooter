@@ -114,7 +114,23 @@ await page.evaluate(() => {
 });
 
 const source = (name) => `data:image/jpeg;base64,${readFileSync(resolve(root, `art/source/${name}.jpg`)).toString('base64')}`;
-const save = (name, url) => writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
+// The bake block-compresses (BC7, ASTC) only a texture whose sides are whole
+// 4×4 blocks; any other ships as RGBA8, four times the memory. An atlas grows
+// clear texels right and below, so its cells stay put; a whole picture is
+// stretched to the next block, by at most three texels.
+const atlas = /^(gun|barrel|gun-glow|trooper-swing|rig-)/;
+const save = async (name, url) => {
+  url = await page.evaluate(async ([url, pad]) => {
+    const c = await H.load(url);
+    const [w, h] = [Math.ceil(c.width / 4) * 4, Math.ceil(c.height / 4) * 4];
+    if (w === c.width && h === c.height) return url;
+    if (!pad) return H.png(H.resize(c, w, h));
+    const o = H.make(w, h);
+    o.getContext('2d').drawImage(c, 0, 0);
+    return H.png(o);
+  }, [url, atlas.test(name)]);
+  writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
+};
 const report = {};
 
 // Each job returns the textures it makes, as [name, dataURL], and any numbers
@@ -507,7 +523,7 @@ const jobs = {
 for (const [name, job] of Object.entries(jobs)) {
   if (only.length && !only.includes(name)) continue;
   const { tex, meta } = await job(source(name === 'forest' ? 'forest' : name));
-  for (const [n, url] of tex) save(n, url);
+  for (const [n, url] of tex) await save(n, url);
   report[name] = meta;
 }
 await browser.close();

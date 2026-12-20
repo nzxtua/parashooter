@@ -475,3 +475,16 @@ fn landed_troopers_run_to_the_line_beside_the_turret_nearest_first() {
     xs.sort_by(f32::total_cmp);
     assert!((xs[0] - 1.8).abs() < 0.01 && (xs[1] - 2.35).abs() < 0.01, "{xs:?}");
 }
+
+#[test]
+fn lite_graphics_play_the_same_run() {
+    let play = |lite: bool| {
+        let mut game: Sim<Parashooter> = sim_with_art!(Options { seed: 7, lite, ..Options::default() }).unwrap();
+        game.viewport(400.0, 800.0);
+        finger(&mut game, PointerPhase::Down, 260.0, 300.0);
+        game.run(30_000.0);
+        let run = game.world().resource::<Run>();
+        (run.score, run.wave, run.left, run.right, run.over, run.ammo, game.world().count::<Trooper>(|_| true))
+    };
+    assert_eq!(play(true), play(false));
+}

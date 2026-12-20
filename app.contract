@@ -46,6 +46,9 @@ shape Hud
   spree: number
   spreeId: number
 
+shape Viewport
+  gpuTier: string
+
 component Parashooter
   state playing = false
   state run = 1
@@ -56,12 +59,17 @@ component Parashooter
   state voice = 1 persist
   state haptics = true persist
   state stickers = true persist
+  // "", "full" or "lite": the player's, once chosen. Until then a weak GPU
+  // draws lite, without the glow, so the game keeps its frame rate.
+  state graphics = "" persist
   // The ten best Runs, best first, each kept as score × 1000 + wave.
   state records: number[] = [] persist
   state showRecords = false
   // This Run's place on the table (0 is the top), or -1 off it.
   state placed = -1
   resource hud = exactSurface("world") as shape Hud
+  resource viewport = exactViewport() as shape Viewport
+  derive lite = graphics == "lite" or (graphics == "" and viewport.gpuTier == "low")
   derive best = match records.at(0) { case some(r) => floor(r / 1000), case none => 0 }
   derive spreeText = match ["DOUBLE KILL", "MULTI KILL", "MEGA KILL", "ULTRA KILL", "MONSTER KILL", "OUTSTANDING!"].at(hud.spree - 1) { case some(t) => t, case none => "" }
   derive spreeKills = match [2, 3, 5, 7, 10, 15].at(hud.spree - 1) { case some(n) => n, case none => 0 }
@@ -99,6 +107,8 @@ component Parashooter
     haptics = on
   action setStickers(on: bool)
     stickers = on
+  action setGlow(on: bool)
+    graphics = on ? "full" : "lite"
 
   action openRecords
     showRecords = true
@@ -140,7 +150,7 @@ component Parashooter
   view
     main width="100%" height="100%" background-color="#070b1f" color="#e8f4ff" font-family="Chakra Petch" orientationlock="portrait"
       // The world is mounted, paused, behind the title, so the renderer is warm at the first touch.
-      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=master, sfx=sfx, voice=voice) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
+      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=master, sfx=sfx, voice=voice, lite=lite) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
         if playing and not hud.over
           row position="absolute" top=0 left=0 right=0 padding=16 align-items="flex-start" justify-content="space-between" pointer-events="none"
             column gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-left="3px solid #5ff2ff"
@@ -233,6 +243,9 @@ component Parashooter
               row justify-content="space-between" align-items="center"
                 text "SPREE STICKERS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
                 input type="checkbox" checked=stickers change=setStickers aria-label="Spree stickers" testId="stickers" accent-color="#5ff2ff"
+              row justify-content="space-between" align-items="center"
+                text "GLOW" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                input type="checkbox" checked=(not lite) change=setGlow aria-label="Glow effects" testId="glow" accent-color="#5ff2ff"
               button press=closeSettings testId="close-settings" aria-label="Done" padding="12px 0" border-radius=4 background-color="#5ff2ff22" border="1px solid #5ff2ff"
                 text "DONE" font-size=14 font-weight=700 letter-spacing=4 color="#5ff2ff"
         if showRecords
