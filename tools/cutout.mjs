@@ -133,6 +133,92 @@ const jobs = {
     const o = H.resize(H.crop(c, b), 896, Math.round(896 * b.h / b.w));
     return { tex: [['jet', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
   }, u),
+  bomb: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), Math.round(320 * b.w / b.h), 320);
+    return { tex: [['bomb', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
+  // Missiles and drones fly left, as the jet does; the quadcopter faces us.
+  // Their sprites are cut to their box.
+  ...Object.fromEntries([['cruise', 896], ['rocket', 896], ['shahed', 640]].map(([name, W]) => [name, (u) => page.evaluate(async ([u, name, W]) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), W, Math.round(W * b.h / b.w));
+    return { tex: [[name, H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, [u, name, W])])),
+  // The quadcopter, and a copy without the bomb it carries, for after the drop.
+  quad: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const W = 512, Hh = Math.round(W * b.h / b.w);
+    const o = H.resize(H.crop(c, b), W, Hh);
+    // The bomb and its rack, in the source's pixels.
+    c.getContext('2d').clearRect(570, 465, 205, 78);
+    return { tex: [['quad', H.png(o)], ['quad-empty', H.png(H.resize(H.crop(c, b), W, Hh))]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
+  // The painted parachute, cut above its straps (the Trooper's figure carries
+  // those). A neon rim traces the canopy's edge, and a torn copy has a star hole.
+  chute: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const cut = 850;
+    const t = H.make(b.w, cut - b.y0);
+    t.getContext('2d').drawImage(c, b.x0, b.y0, b.w, cut - b.y0, 0, 0, b.w, cut - b.y0);
+    const k = H.bbox(t);
+    const o = H.resize(H.crop(t, k, 2), 640, Math.round(640 * (k.h + 4) / (k.w + 4)));
+    const W = o.width, Hh = o.height;
+    const holed = H.make(W, Hh);
+    const hg = holed.getContext('2d');
+    hg.drawImage(o, 0, 0);
+    hg.globalCompositeOperation = 'destination-out';
+    hg.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? 0.045 * W : 0.1 * W;
+      const x = W / 2 + Math.cos(a) * rad, y = 0.2 * Hh + Math.sin(a) * rad;
+      if (i) hg.lineTo(x, y); else hg.moveTo(x, y);
+    }
+    hg.closePath();
+    hg.fill();
+    // Only the canopy glows: its solid interior, near where it is not solid.
+    // Lines are too thin to be solid, so they stay plain.
+    const disk = (r) => {
+      const out = [];
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (dx * dx + dy * dy <= r * r) out.push([dx, dy]);
+      return out;
+    };
+    const rim = (src) => {
+      const d = src.getContext('2d').getImageData(0, 0, W, Hh).data;
+      const at = (x, y) => x >= 0 && y >= 0 && x < W && y < Hh && d[(y * W + x) * 4 + 3] >= 128;
+      const inner = disk(4), near = disk(6);
+      const solid = new Uint8Array(W * Hh);
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) solid[y * W + x] = inner.every(([dx, dy]) => at(x + dx, y + dy)) ? 1 : 0;
+      const out = H.make(W, Hh);
+      const og = out.getContext('2d');
+      const im = og.createImageData(W, Hh);
+      const e = im.data;
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+        if (!solid[y * W + x]) continue;
+        if (near.some(([dx, dy]) => { const X = x + dx, Y = y + dy; return X < 0 || Y < 0 || X >= W || Y >= Hh || !solid[Y * W + X]; })) {
+          const i = (y * W + x) * 4;
+          e[i] = e[i + 1] = e[i + 2] = e[i + 3] = 255;
+        }
+      }
+      og.putImageData(im, 0, 0);
+      return out;
+    };
+    return {
+      tex: [['chute', H.png(o)], ['chute-rim', H.png(rim(o))], ['chute-torn', H.png(holed)], ['chute-rim-torn', H.png(rim(holed))]],
+      meta: { size: [W, Hh] },
+    };
+  }, u),
+  // The ammo gauge's housing; the game lights cells in its dark window.
+  'ammo-panel': (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    const b = H.bbox(c);
+    const o = H.resize(H.crop(c, b), 640, Math.round(640 * b.h / b.w));
+    return { tex: [['ammo-panel', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+  }, u),
   // Straps fade out at the top, where the picture cut them off.
   trooper: (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
@@ -146,7 +232,69 @@ const jobs = {
     fade.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = fade;
     g.fillRect(0, 0, o.width, 40);
-    return { tex: [['trooper', H.png(o)]], meta: { size: [o.width, o.height] } };
+    // The figure turned -36°, -34° … 36° (counter-clockwise) about where the
+    // straps meet its top, that point at each cell's centre: the renderer
+    // never turns a sprite, so the swing and the tumble pick a cell.
+    const scale = 0.28, step = 2, n = 37, cols = 7, px = o.width / 2;
+    const reach = Math.hypot(px, o.height);
+    const cell = 2 * Math.ceil(reach * scale) + 4;
+    const a = H.make(cols * cell, Math.ceil(n / cols) * cell);
+    const ga = a.getContext('2d');
+    ga.imageSmoothingQuality = 'high';
+    for (let k = 0; k < n; k++) {
+      ga.save();
+      ga.translate((k % cols) * cell + cell / 2, Math.floor(k / cols) * cell + cell / 2);
+      ga.rotate(-(k * step - 36) * Math.PI / 180);
+      ga.scale(scale, scale);
+      ga.drawImage(o, -px, 0);
+      ga.restore();
+    }
+    return { tex: [['trooper-swing', H.png(a)]], meta: { size: [o.width, o.height], cell } };
+  }, u),
+  // The running Trooper's puppet. Each part is cut from its own region of the
+  // sheet at one scale, then drawn turned 0°, 5° … 355° (counter-clockwise)
+  // about its pivot into square cells at about the texels a unit it is drawn at, the pivot at each cell's centre: the
+  // renderer never turns a sprite, so the game picks a cell instead.
+  rig: (u) => page.evaluate(async (u) => {
+    const c = H.key(await H.load(u));
+    // [x0, y0, x1, y1] on the sheet, and the pivot in texels at `cut` scale.
+    const parts = {
+      head: [[90, 50, 300, 290], [28, 78]], torso: [[322, 70, 610, 530], [58, 157]],
+      arm: [[60, 300, 210, 570], [24, 18]], forearm: [[240, 440, 390, 780], [19, 16]],
+      thigh: [[60, 610, 250, 990], [30, 22]], shin: [[390, 720, 600, 1120], [26, 14]],
+      rifle: [[400, 520, 860, 710], [82, 48]],
+    };
+    // The forearm's top reaches into the torso's box; clear it first.
+    const clear = { torso: [0, 440, 345, 530] };
+    const cut = 0.4, cell = 0.27, step = 5, cols = 9, n = 360 / step;
+    const tex = [], meta = {};
+    for (const [name, [[x0, y0, x1, y1], [px, py]]] of Object.entries(parts)) {
+      const r = H.make(x1 - x0, y1 - y0);
+      r.getContext('2d').drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+      if (clear[name]) {
+        const [cx0, cy0, cx1, cy1] = clear[name];
+        r.getContext('2d').clearRect(cx0 - x0, cy0 - y0, cx1 - cx0, cy1 - cy0);
+      }
+      const b = H.bbox(r);
+      const t = H.resize(H.crop(r, b, 3), Math.round((b.w + 6) * cut), Math.round((b.h + 6) * cut));
+      const reach = Math.max(...[[0, 0], [t.width, 0], [0, t.height], [t.width, t.height]]
+        .map(([x, y]) => Math.hypot(x - px, y - py)));
+      const size = 2 * Math.ceil(reach * cell) + 4;
+      const o = H.make(cols * size, Math.ceil(n / cols) * size);
+      const g = o.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      for (let k = 0; k < n; k++) {
+        g.save();
+        g.translate((k % cols) * size + size / 2, Math.floor(k / cols) * size + size / 2);
+        g.rotate(-k * step * Math.PI / 180);
+        g.scale(cell, cell);
+        g.drawImage(t, -px, -py);
+        g.restore();
+      }
+      tex.push([`rig-${name}`, H.png(o)]);
+      meta[name] = { cell: size, atlas: [o.width, o.height] };
+    }
+    return { tex, meta };
   }, u),
   mountains: (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
@@ -303,13 +451,13 @@ const jobs = {
       gg.filter = 'none';
       gg.fillRect(axes[0] - 2, top + tip * 0.02, 4, len - tip * 0.04);
     }
-    const fit = (s) => {
+    const fit = (s, src = c) => {
       const R = Math.ceil(tip * s + 8), big = H.make(R * 2 + 200, R * 2 + 200);
       const bg = big.getContext('2d');
       let L = 0, Rr = 0, U = 0, D = 0;
       for (let i = 0; i < FRAMES; i++) {
         bg.clearRect(0, 0, big.width, big.height);
-        place(bg, s, big.width / 2, big.height / 2, i * STEP, c);
+        place(bg, s, big.width / 2, big.height / 2, i * STEP, src);
         const bb = H.bbox(big, 40);
         L = Math.max(L, big.width / 2 - bb.x0); Rr = Math.max(Rr, bb.x1 - big.width / 2);
         U = Math.max(U, big.height / 2 - bb.y0); D = Math.max(D, bb.y1 - big.height / 2);
@@ -319,23 +467,31 @@ const jobs = {
     // The largest scale whose frames fit a 2048 px atlas of 5 × 6.
     let s = 0.42, ext = fit(s);
     while ((ext.L + ext.R) * 5 > 2048 || (ext.U + ext.D) * 6 > 2048) { s -= 0.01; ext = fit(s); }
-    const FW = ext.L + ext.R, FH = ext.U + ext.D, COLS = 5, ROWS = 6;
-    const atlas = (src) => {
+    const COLS = 5, ROWS = 6;
+    // Each atlas's frames are only as big as what they hold: the barrel's
+    // sweep, not the body's. The glow is a blur, so half its texels do.
+    const atlas = (src, k, e) => {
+      const FW = e.L + e.R, FH = e.U + e.D;
       const o = H.make(FW * COLS, FH * ROWS);
       const og = o.getContext('2d');
       og.imageSmoothingQuality = 'high';
       for (let i = 0; i < FRAMES; i++) {
-        place(og, s, (i % COLS) * FW + ext.L, Math.floor(i / COLS) * FH + ext.U, i * STEP, src);
+        place(og, k, (i % COLS) * FW + e.L, Math.floor(i / COLS) * FH + e.U, i * STEP, src);
       }
-      return o;
+      return [o, { frame: [FW, FH], pivot: [e.L, e.U] }];
     };
+    const be = fit(s, barrel);
+    const ge = Object.fromEntries(Object.entries(be).map(([k, v]) => [k, Math.ceil(v / 2)]));
+    const [gunA, gunM] = atlas(body, s, ext);
+    const [barrelA, barrelM] = atlas(barrel, s, be);
+    const [glowA, glowM] = atlas(glow, s / 2, ge);
     return {
-      tex: [['gun', H.png(atlas(body))], ['barrel', H.png(atlas(barrel))], ['gun-glow', H.png(atlas(glow))]],
-      meta: { scale: s, frame: [FW, FH], cols: COLS, pivot: [ext.L, ext.U], tipPx: tip * s, axesPx: axes.map(x => (x - px) * s), cutPx: (py - cut) * s, hubPx: hubR * s, bbox: b, src: { px, py, axes, cut, wide } },
+      tex: [['gun', H.png(gunA)], ['barrel', H.png(barrelA)], ['gun-glow', H.png(glowA)]],
+      meta: { scale: s, gun: gunM, barrel: barrelM, glow: glowM, cols: COLS, tipPx: tip * s, axesPx: axes.map(x => (x - px) * s), cutPx: (py - cut) * s, hubPx: hubR * s, bbox: b, src: { px, py, axes, cut, wide } },
     };
   }, u),
   // Icons, squared and centred.
-  ...Object.fromEntries(['icon-shock', 'icon-slow', 'icon-triple'].map(name => [name, (u) => page.evaluate(async ([u, name]) => {
+  ...Object.fromEntries(['icon-shock', 'icon-slow', 'icon-triple', 'icon-rapid'].map(name => [name, (u) => page.evaluate(async ([u, name]) => {
     const c = H.key(await H.load(u));
     const b = H.bbox(c);
     const S = 192, fit = S - 8, k = Math.min(fit / b.w, fit / b.h);

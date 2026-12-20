@@ -2,6 +2,29 @@
   "name": "Parashooter",
   "game": {
     "assets": true,
-    "data": { "crate": "parashooter-data", "type": "ParashooterData" }
-  }
+    "data": {
+      "crate": "parashooter-data",
+      "type": "ParashooterData"
+    },
+    "audio": true,
+    "look": {
+      "silence": [
+        "near-black"
+      ]
+    }
+  },
+  "icons": [
+    {
+      "src": "assets/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "assets/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
 }

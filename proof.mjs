@@ -22,12 +22,6 @@ const play = async session => {
   return session.world('world');
 };
 
-// Constant acceleration, semi-implicit integration: v_k=min(k*a/h,v).
-// Sum the accelerating ticks, then add the constant-speed tail.
-const distance = (n, h, a=12, v=4) => {
-  const m=Math.min(n,Math.floor(v*h/a));
-  return a*m*(m+1)/(2*h*h)+(n-m)*v/h;
-};
 if (import.meta.main) await proof(import.meta, async ({open, check, out, host, pin, pinSave, look, say}) => {
   if (process.argv.includes('--screenshot-only')) {
     check('screenshot uses web', host === 'web');
@@ -62,206 +56,112 @@ if (import.meta.main) await proof(import.meta, async ({open, check, out, host, p
   await first.close();
   const restored = await open({fresh:true, world:resolve(out, 'checkpoint.world')});
   const loaded = await play(restored);
-  check('a fresh process restores the save', JSON.stringify(await loaded.snapshot()) === JSON.stringify(checkpoint));
+  // The hash also covers the tilt sensor, which Play restarts with a fresh first
+  // sample: compare the world itself; the continuation below compares hashes too.
+  const still = ({tick, entities}) => JSON.stringify({tick, entities});
+  check('a fresh process restores the save', still(await loaded.snapshot()) === still(checkpoint));
   await loaded.run(500);
   check('a fresh process continues identically', JSON.stringify(await loaded.snapshot()) === JSON.stringify(continued));
   await loaded.save(resolve(out, 'restored.world'));
   check('continuation saves are byte-identical', readFileSync(resolve(out, 'continued.world')).equals(readFileSync(resolve(out, 'restored.world'))));
   await restored.close();
 
-  // starter: replace these with your game's checks
-  // The starter's scene fills most of its canvas; retune the band to your own scene.
-  if (shown) check('the starter scene covers most of the canvas', shown.share > 0.1, shown);
-  const movement = await open();
-  const walking = await play(movement);
-  await walking.hold('KeyW',1500);
-  const walked = await walking.local_position('player');
-  check('W for 1.5 s matches the closed-form acceleration series', Math.abs(walked[2]+distance(180,120)) < 0.001, walked);
-  await movement.close();
-  const s = await open();
-  // Launch work lands first: an Apple host autofocuses the turn after activation.
-  await s.clock('settle');
+  // Parashooter's checks.
+  if (shown) check('the scene covers most of the canvas', shown.share > 0.1, shown);
   const node = (tree, id) => tree.nodes.find(n => n.props?.testId === id);
-  const title = await s.tree();
-  const titleAx = await axNames(s);
-  check('Play is initially focused and named', node(title, 'play')?.focused === true && (titleAx.unavailable || titleAx.name('play') === 'Play'));
-  check('state agrees with initial focus', (await s.state()).focus.logical === node(title, 'play')?.id);
-  check('title, controls and Play', !!node(title, 'play') && ['Parashooter', 'Move with WASD or arrow keys', 'Space jumps · E lights', 'Walk to the critter: it drops coins · 1 feeds it · 2 buys shoes', 'On a touch screen, touch controls appear during play'].every(text => title.nodes.some(n => n.props?.text === text)));
-  check('world loads after Play', !node(title, 'world'));
-  await s.tap('play');
-  check('HUD is a polite live region', node(await s.tree(), 'hud-lit')?.props.accessibilityLive === 'polite');
-  check('initial HUD', node(await s.tree(), 'hud-lit')?.props?.text === 'Lit 0');
-  // On-screen controls follow the primary input: a mouse shows none, a touch screen all three.
-  // At launch it is the device class's: a phone's touch screen, a desktop's mouse.
-  const touchScreen = ['ios', 'android'].includes(host), launched = await s.tree();
-  check(`the ${touchScreen ? 'touch screen shows' : 'mouse shows no'} on-screen controls at launch`, ['move', 'jump', 'light'].every(id => !!node(launched, id) === touchScreen));
-  await s.prefer({pointer:'coarse'});
-  const touch = await s.tree();
-  check('a touch screen shows the stick and buttons', ['move', 'jump', 'light'].every(id => !!node(touch, id)));
-  await s.prefer({pointer:'fine'});
-  const mouse = await s.tree();
-  check('a mouse again hides them', ['move', 'jump', 'light'].every(id => !node(mouse, id)));
-  const game = s.world('world');
-  check('no prompt outside range', !node(await s.tree(), 'near-prompt'));
-  await game.tap('KeyE');
+  const text = (tree, id) => node(tree, id)?.props?.text;
+  const count = async (game, component) => (await game.snapshot()).entities.filter(e => e.components?.[component]).length;
+  // A finger in the sky straight above the Turret.
+  const sky = async session => {
+    const tree = await session.tree(), box = (await session.layout()).nodes.find(n => n.id === node(tree, 'world').id);
+    return [box.x + box.w / 2, box.y + box.h * 0.2];
+  };
+
+  const s = await open();
+  await s.clock('settle');
+  const title = await s.tree(), titleAx = await axNames(s);
+  check('Touch to play is focused and named', node(title, 'play')?.focused === true && (titleAx.unavailable || titleAx.name('play') === 'Touch to play'));
+  check('the title offers Records and Settings, and no HUD', !!node(title, 'title-records') && !!node(title, 'title-settings') && !node(title, 'score'));
+  const game = await play(s);
+  await game.run(300);
+  let hud = await s.tree();
+  check('a Run starts at score 0, wave 1, a full magazine', text(hud, 'score') === '0' && text(hud, 'wave') === '1' && text(hud, 'ammo') === '50', [text(hud, 'score'), text(hud, 'wave'), text(hud, 'ammo')]);
+  await game.run(1000);
+  check('no finger, no fire', text(await s.tree(), 'ammo') === '50' && await count(game, 'Shot') === 0);
+  // Four rounds a second while the finger is down, the first at once.
+  await s.tap('world', {down:true, at:await sky(s)});
+  await game.run(1000);
+  const flying = await count(game, 'Shot');
+  await s.pointer('up');
   await game.run(100);
-  check('outside range lights nothing', !(await game.get('beacon-1', 'Beacon')).lit);
-  await game.hold("KeyD", 500.0);
-  await game.settle();
-  const position = await game.global_position("player");
-  check('prompt appears in range', node(await s.tree(), 'near-prompt')?.props.text === 'Press E or tap Light');
-  await game.tap("KeyE");
-  await game.run(100.0);
-  const beacon = await game.get("beacon-1", "Beacon");
-  check('movement and light', position[0] > 0.5 && beacon.lit);
-  check('publication reaches HUD', node(await s.tree(), 'hud-lit')?.props?.text === 'Lit 1');
-  check('lit beacon hides prompt', !node(await s.tree(), 'near-prompt'));
-  await game.save(resolve(out, 'lit.world'));
+  const left = Number(text(await s.tree(), 'ammo'));
+  check('a held finger fires about four rounds a second', left >= 45 && left <= 46 && flying > 0, {left, flying});
+  await game.run(1000);
+  check('a lifted finger stops the fire', Number(text(await s.tree(), 'ammo')) === left);
+  const fired = await game.snapshot();
+  pin(fired.tick, fired);
+
   await s.tap('pause');
-  check('pointer Pause releases focus', node(await s.tree(),'pause')?.focused !== true);
-  await s.type('pause',{key:'Space'});
-  await game.run(100);
-  check('focused Pause takes Space without a world jump', (await game.local_position('player'))[1] === 0.9);
-  await s.type('pause',{key:'Enter'});
-  await s.type('pause',{key:'Enter'});
-  await game.run(100);
-  check('focused Pause takes Enter without a world jump', (await game.local_position('player'))[1] === 0.9);
-  await game.hold('KeyD', 1000);
-  await game.settle();
-  check('second beacon prompt appears', !!node(await s.tree(), 'near-prompt'));
-  await game.hold('KeyW', 1000);
-  await game.settle();
-  check('prompt disappears outside range', !node(await s.tree(), 'near-prompt'));
-  await s.close();
-  const relit = await open({fresh:true, world:resolve(out, 'lit.world')});
-  const relitGame = await play(relit);
-  check('a fresh process restores the lit beacon and its HUD', (await relitGame.get('beacon-1', 'Beacon')).lit && node(await relit.tree(), 'hud-lit')?.props.text === 'Lit 1');
-  await relit.close();
-  // The critter: asleep until the player comes, then it follows, drops coins
-  // that drift to the player, eats from the shop and keeps away from the light.
-  const pet = await open({fresh:true});
-  await pet.tap('play');
-  const petWorld = pet.world('world');
-  check('the critter sleeps and its shop waits for it', !(await petWorld.get('critter', 'Critter')).awake && !node(await pet.tree(), 'shop'));
-  await petWorld.hold('KeyA', 600);
-  await petWorld.run(100);
-  check('the critter wakes when the player comes near', (await petWorld.get('critter', 'Critter')).awake);
-  await petWorld.run(2500);
-  let shop = await pet.tree();
-  check('its first coin drifts to the player and is counted', node(shop, 'hud-coins')?.props.text === 'Coins 1 · critter fed', node(shop, 'hud-coins')?.props);
-  check('feeding is locked until it is half hungry', node(shop, 'buy-1')?.props.accessibilityLabel === 'Feed, Not hungry' && node(shop, 'buy-1')?.props.disabled === true);
-  const [cx, , cz] = await petWorld.global_position('critter'), [px, , pz] = await petWorld.global_position('player');
-  check('it follows the player and stops short of it', Math.abs(Math.hypot(cx - px, cz - pz) - 1.2) < 0.2, {critter: [cx, cz], player: [px, pz]});
-  await petWorld.run(18500);
-  shop = await pet.tree();
-  check('half hungry after 20 s, with a coin every 2 s', node(shop, 'hud-coins')?.props.text === 'Coins 10 · critter hungry' && node(shop, 'buy-1')?.props.accessibilityLabel === 'Feed, 6 coins, key 1', node(shop, 'hud-coins')?.props);
-  await petWorld.tap('Digit1');
-  await petWorld.run(100);
-  shop = await pet.tree();
-  check('Digit1 feeds it once, for six coins', node(shop, 'hud-coins')?.props.text === 'Coins 4 · critter fed', node(shop, 'hud-coins')?.props);
-  // Pins after the kit has run, so the first baseline compares its state across
-  // hosts: the critter steered, a coin drifted, the shop sold. Ticks: 72 walking,
-  // 12 + 300 + 2220 waiting, 12 after the purchase.
-  await petWorld.save(resolve(out, 'critter.world'));
-  pinSave('critter-fed', resolve(out, 'critter.world'));
-  await petWorld.run(4000);
-  const fedOnState = await petWorld.snapshot();
-  pin(3096, fedOnState);
-  const fedOn = JSON.stringify(fedOnState);
-  await petWorld.hold('KeyD', 1100);
-  await petWorld.tap('KeyE');
-  await petWorld.run(3000);
-  const [bx, , bz] = await petWorld.global_position('beacon-1'), [kx, , kz] = await petWorld.global_position('critter');
-  const fromLight = Math.hypot(kx - bx, kz - bz);
-  check('it keeps 3 m from a lit beacon, beside the player', (await petWorld.get('beacon-1', 'Beacon')).lit && fromLight > 2.9 && fromLight < 3.5, {critter: [kx, kz], fromLight});
-  pin(3588, await petWorld.snapshot());
-  await pet.close();
-  // Its hunger, its next coin and the coins' serials travel in a save.
-  const petAgain = await open({fresh:true, world:resolve(out, 'critter.world')});
-  const petRestored = await play(petAgain);
-  await petRestored.run(4000);
-  check('a fresh process restores the awake critter and its coin schedule', JSON.stringify(await petRestored.snapshot()) === fedOn);
-  await petAgain.close();
-  const pointerSession = await open({fresh:true});
-  await pointerSession.tap('play');
-  await pointerSession.tap('pause'); await pointerSession.tap('pause');
-  check('pointer Resume releases focus', node(await pointerSession.tree(),'pause')?.focused !== true);
-  await pointerSession.type('world',{key:'Space',phase:'down'});
-  await pointerSession.world('world').run(100);
-  await pointerSession.type('world',{key:'Space',phase:'up'});
-  check('click Pause then Resume leaves Space to jump', (await pointerSession.world('world').local_position('player'))[1] > 0.9);
-  const pointerGame = pointerSession.world('world');
-  const total = (await pointerGame.snapshot()).entities.filter(e => e.components?.Beacon).length;
-  check('the scene supplies a nonempty beacon goal', total > 0);
-  // The starter places the first beacon at x=2 and the rest four metres apart.
-  for (let i = 0; i < total; i++) {
-    await pointerGame.hold('KeyD', i === 0 ? 500 : 1000);
-    await pointerGame.settle();
-    await pointerGame.tap('KeyE');
-    await pointerGame.run(100);
-    const tree = await pointerSession.tree();
-    check(`beacon ${i + 1} reaches the HUD`, node(tree, 'hud-lit')?.props.text === `Lit ${i + 1}`);
-    check(`victory waits for every beacon (${i + 1}/${total})`, !!node(tree, 'again') === (i + 1 === total));
+  check('Pause opens its menu', !!node(await s.tree(), 'pause-menu'));
+  // Pause stops the tilt sensor too: compare the world itself.
+  const held = still(await game.snapshot());
+  await game.run(1000);
+  check('a paused Run stands still', still(await game.snapshot()) === held);
+  await s.tap('resume');
+  check('Resume closes the menu and returns focus to the world', !node(await s.tree(), 'pause-menu') && node(await s.tree(), 'world')?.focused === true);
+
+  // Hold through the magazine: it runs dry, reloads, and the fire goes on.
+  await s.tap('world', {down:true, at:await sky(s)});
+  let reloading = false;
+  for (let i = 0; i < 40 && !reloading; i++) { await game.run(500); reloading = !!node(await s.tree(), 'reloading'); }
+  check('an emptied magazine shows RELOADING', reloading);
+  await s.pointer('up');
+  await game.run(1800);
+  check('the reload refills fifty rounds', text(await s.tree(), 'ammo') === '50', text(await s.tree(), 'ammo'));
+
+  // Left alone, the troopers land, storm and blow up the Turret.
+  let stormed = false, over = false;
+  for (let i = 0; i < 120 && !over; i++) {
+    await game.run(2000);
+    const tree = await s.tree();
+    stormed ||= !!node(tree, 'storm');
+    over = !!node(tree, 'again');
   }
-  if (host === 'web') await pointerSession.screenshot(resolve(out, 'victory.png'));
-  await pointerSession.tap('again');
-  const restarted = await pointerSession.tree();
-  check('Play again clears victory and the lit count', !node(restarted, 'again') && node(restarted, 'hud-lit')?.props.text === 'Lit 0');
-  check('Play again returns keyboard focus to the game', node(restarted, 'world')?.focused === true);
-  await pointerGame.hold('KeyD', 500);
-  await pointerGame.settle();
-  await pointerGame.tap('KeyE');
-  await pointerGame.run(100);
-  await pointerSession.tap('pause');
-  const paused = await pointerSession.tree();
-  const pausedAx = await axNames(pointerSession);
-  check('a paused game offers Restart before victory', !!node(paused, 'restart') && (pausedAx.unavailable || pausedAx.name('restart') === 'Restart') && node(paused, 'hud-lit')?.props.text === 'Lit 1');
-  if (host === 'web') await pointerSession.screenshot(resolve(out, 'paused.png'));
-  await pointerSession.tap('restart');
-  const reset = await pointerSession.tree();
-  const resetAx = await axNames(pointerSession);
-  check('Restart clears progress and resumes play', node(reset, 'hud-lit')?.props.text === 'Lit 0' && !node(reset, 'restart') && !!node(reset, 'pause') && (resetAx.unavailable || resetAx.name('pause') === 'Pause'));
-  check('Restart returns keyboard focus to the game', node(reset, 'world')?.focused === true);
-  await pointerGame.hold('KeyD', 500);
-  check('Restart leaves movement running', (await pointerGame.local_position('player'))[0] > 0.5);
-  // One HUD, laid out by the screen's shape: in portrait a top bar and a bottom strip,
-  // the panel a sheet behind Menu, and nothing over the middle third of the world.
+  check('an undefended Turret is stormed', stormed);
+  const end = await s.tree();
+  check('the storm ends the Run with TURRET DOWN', over && !node(end, 'score'), {over});
+  const scored = Number(text(end, 'final-score'));
+  say(`the undefended Run scored ${scored}`);
+  if (host === 'web') await s.screenshot(resolve(out, 'over.png'));
+  await s.tap('again');
+  await game.run(300);
+  hud = await s.tree();
+  check('Play again starts a fresh Run', !node(hud, 'again') && text(hud, 'score') === '0' && text(hud, 'wave') === '1' && text(hud, 'ammo') === '50');
+  check('Play again returns keyboard focus to the world', node(hud, 'world')?.focused === true);
+  await s.tap('pause');
+  await s.tap('quit');
+  await s.tap('title-records');
+  const table = await s.tree();
+  check(scored > 0 ? 'the scored Run tops the Records' : 'a scoreless Run leaves the Records empty',
+    scored > 0 ? !!node(table, 'record-0') : !!node(table, 'records-empty'));
+  await s.tap('close-records');
+
+  // In portrait the HUD keeps to the edges: nothing over the middle third of the sky.
   const tall = await open({fresh:true});
   await tall.resize(420, 900);
-  await play(tall);
-  // The canvas's box, the HUD nodes crossing its middle third, and the named nodes not wholly inside it.
-  const measure = async (ids = []) => {
-    const tree = await tall.tree(), boxes = await tall.layout(), owner = node(tree, 'world');
-    const box = boxes.nodes.find(n => n.id === owner.id), parents = new Map(tree.nodes.map(n => [n.id, n.parent]));
-    const inside = id => { for (let p = parents.get(id); p != null; p = parents.get(p)) if (p === owner.id) return true; return false; };
-    const third = {x: box.x + box.w / 3, y: box.y + box.h / 3, w: box.w / 3, h: box.h / 3};
-    const crossing = boxes.nodes.filter(n => inside(n.id) && n.w > 0 && n.h > 0 && n.x < third.x + third.w && third.x < n.x + n.w && n.y < third.y + third.h && third.y < n.y + n.h)
-      .map(n => tree.nodes.find(t => t.id === n.id)?.props?.testId ?? n.id);
-    const off = ids.filter(id => { const b = boxes.nodes.find(n => n.id === node(tree, id)?.id);
-      return !b || b.w <= 0 || b.h <= 0 || b.x < box.x || b.y < box.y || b.x + b.w > box.x + box.w || b.y + b.h > box.y + box.h; });
-    return {crossing, off};
-  };
-  const upright = await tall.tree();
-  check('portrait: the panel waits behind Menu', !node(upright, 'panel') && !!node(upright, 'panel-open'));
-  check('portrait: no HUD node crosses the middle third of the world', (await measure()).crossing.length === 0, await measure());
-  // The critter wakes and, 20 s on, is hungry with ten coins: its shop is in the sheet.
-  const tallWorld = tall.world('world');
-  await tallWorld.hold('KeyA', 600);
-  await tallWorld.run(21100);
-  await tall.tap('panel-open');
-  const sheet = await measure(['panel', 'buy-1', 'buy-2', 'touch-controls', 'panel-close']);
-  check('portrait: the open sheet, with the shop, is on screen and clear of the middle third', sheet.crossing.length === 0 && sheet.off.length === 0, sheet);
-  await tall.tap('buy-1');
-  await tallWorld.run(100);
-  check('portrait: a tap on the sheet\'s shop feeds the critter for six coins', node(await tall.tree(), 'hud-coins')?.props.text === 'Coins 4 · critter fed', node(await tall.tree(), 'hud-coins')?.props);
-  await tall.tap('touch-controls');
-  await tall.tap('panel-close');
-  const strip = await tall.tree(), controls = await measure(['move', 'jump', 'light']);
-  check('portrait: the sheet\'s Touch controls show the bottom strip on screen', controls.off.length === 0 && !node(strip, 'panel'), controls);
-  check('portrait: the strip leaves the middle third clear too', controls.crossing.length === 0, controls);
-  await tall.close();
-  // The scene from above as well as from the game's camera: what the camera never shows.
-  const plan = await look(pointerSession, {top: 30}, 'plan').catch(error => ({unavailable: error.unavailable ?? error.message}));
+  const tallWorld = await play(tall);
+  await tall.tap('world', {down:true, at:await sky(tall)});
+  await tallWorld.run(3000);
+  await tall.pointer('up');
+  const tree = await tall.tree(), boxes = await tall.layout(), owner = node(tree, 'world');
+  const box = boxes.nodes.find(n => n.id === owner.id), parents = new Map(tree.nodes.map(n => [n.id, n.parent]));
+  const inside = id => { for (let p = parents.get(id); p != null; p = parents.get(p)) if (p === owner.id) return true; return false; };
+  const third = {x: box.x + box.w / 3, y: box.y + box.h / 3, w: box.w / 3, h: box.h / 3};
+  const crossing = boxes.nodes.filter(n => inside(n.id) && n.w > 0 && n.h > 0 && n.x < third.x + third.w && third.x < n.x + n.w && n.y < third.y + third.h && third.y < n.y + n.h)
+    .map(n => tree.nodes.find(t => t.id === n.id)?.props?.testId ?? n.id);
+  check('portrait: no HUD node crosses the middle third of the world', crossing.length === 0, crossing);
+  const plan = await look(tall, {top: 30}, 'plan').catch(error => ({unavailable: error.unavailable ?? error.message}));
   say(plan.picture ? `LOOK plan ${plan.picture}: open it once, with the frames below, before you report` : `look: ${plan.unavailable}`);
-  await pointerSession.close();
+  await tall.close();
+  await s.close();
 });
