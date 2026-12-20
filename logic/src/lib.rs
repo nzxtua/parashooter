@@ -15,6 +15,9 @@ pub struct Options {
     pub sfx: f64,
     #[live]
     pub voice: f64,
+    /// Lite graphics, for weak GPUs: see `graphics`.
+    #[live]
+    pub lite: bool,
 }
 
 /// World units from the bottom of the screen to the top.
@@ -528,14 +531,10 @@ impl Game for Parashooter {
             background: Some(Color::hex(DAY[0].zenith)),
             ambient: 1.0,
             fog: None,
-            // Only HDR light blooms: neon, flashes, the sun.
-            bloom: Some(Bloom {
-                threshold: 1.0,
-                intensity: 0.5,
-                radius: 2.0,
-            }),
+            bloom: Some(BLOOM),
             ..Environment::default()
         });
+        graphics(w, args.lite);
         w.spawn_named(
             "camera",
             (
@@ -617,7 +616,13 @@ impl Game for Parashooter {
     fn render_idle(_: &World, args: &Options) -> bool {
         args.paused
     }
+    /// Lite frames cost about a third of full ones, so they can afford more
+    /// pixels than the low rung's half.
+    fn render_scale(args: &Options) -> f32 {
+        if args.lite { 0.75 } else { AUTO_RENDER_SCALE }
+    }
     fn tick(w: &mut World, input: &Input, args: &Options) {
+        graphics(w, args.lite);
         w.resource_mut::<audio::Audio>().master = args.master as f32;
         w.insert_resource(Mix {
             sfx: args.sfx as f32,
@@ -662,6 +667,32 @@ impl Game for Parashooter {
 
 fn ticks(seconds: f32) -> u64 {
     (seconds * Parashooter::HZ as f32) as u64
+}
+
+/// Only HDR light blooms: neon, flashes, the sun.
+const BLOOM: Bloom = Bloom {
+    threshold: 1.0,
+    intensity: 0.5,
+    radius: 2.0,
+};
+
+/// Lite graphics leave out the bloom and the tone pass, so the renderer draws
+/// each frame straight to the screen, with no HDR image: a third of the GPU
+/// time. `daylight` then tones the sky itself, so it keeps its colour.
+fn graphics(w: &mut World, lite: bool) {
+    let (bloom, tone_mapping) = if lite { (None, ToneMapping::None) } else { (Some(BLOOM), ToneMapping::Aces) };
+    let env = w.resource::<Environment>();
+    if env.bloom != bloom || env.tone_mapping != tone_mapping {
+        drop(env);
+        let mut env = w.resource_mut::<Environment>();
+        env.bloom = bloom;
+        env.tone_mapping = tone_mapping;
+    }
+}
+
+/// The renderer's ACES curve (render/src/shaders/tone.wgsl) on a linear colour.
+fn aces(c: [f32; 3]) -> [f32; 3] {
+    c.map(|x| (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0))
 }
 
 impl Run {
@@ -988,7 +1019,8 @@ fn arc(t: f32, sway: Vec2) -> Vec3 {
 fn daylight(w: &mut World) {
     let (zenith, horizon, light, stars, phase) = day_at(w.tick());
     let sway = w.resource::<Run>().sway;
-    w.resource_mut::<Environment>().background = Some(Color(zenith));
+    let untoned = w.resource::<Environment>().tone_mapping == ToneMapping::None;
+    w.resource_mut::<Environment>().background = Some(Color(if untoned { aces(zenith) } else { zenith }));
     w.require_mut::<Sprite>("horizon").color = Color([horizon[0], horizon[1], horizon[2], 1.0]);
     w.require_mut::<Sprite>("stars").color.0[3] = stars;
     let sun = (phase - SUNRISE) / (SUNSET - SUNRISE);
