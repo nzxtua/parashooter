@@ -213,7 +213,7 @@ component Parashooter
                   box position="relative" padding="6px 16px" border-radius=2 background-color="#05101cc0" border-left-width=3 border-right-width=3 border-left-style="solid" border-right-style="solid" border-left-color=spreeColor border-right-color=spreeColor
                     if hud.spree >= 3
                       box position="absolute" inset=0 background-color=spreeColor animation="flare 450ms ease-out forwards"
-                    text spreeText testId="spree-text" position="relative" font-size=(18 + 2 * hud.spree) font-weight=700 letter-spacing=5 color="#f4fbff" white-space="nowrap" text-shadow=`0 0 14px ${spreeColor}`
+                    text spreeText testId="spree-text" position="relative" font-size=(18 + 2 * hud.spree) font-weight=700 letter-spacing=5 color="#f4fbff" white-space="nowrap"
                   box width=40 height=2 background-image=`linear-gradient(90deg, ${spreeColor}, ${spreeColor}00)` animation="wingR 380ms cubic-bezier(.22,1,.36,1) both"
                 text `${spreeKills} CONFIRMED` font-size=10 font-weight=600 letter-spacing=4 color=spreeColor
           if hud.storm

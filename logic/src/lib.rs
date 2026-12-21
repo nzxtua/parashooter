@@ -581,6 +581,7 @@ impl Game for Parashooter {
             ),
         );
         scenery(w);
+        warm_up(w);
         let turret = w.spawn_named("turret", Transform::at(PIVOT.x, PIVOT.y, 0.0));
         // The gun's frames, each a sprite about the trunnion: the body over its
         // two barrels, which recoil into it; the glow is a barrel's faint light
@@ -2519,6 +2520,25 @@ fn explode(w: &mut World, at: Vec3, scale: f32) {
         },
         Fx { until },
     ));
+}
+
+/// One invisible burst of each kind of particle, so the renderer makes its
+/// particle pipelines while the title shows, not at the first explosion
+/// (a stall of hundreds of milliseconds on a phone).
+fn warm_up(w: &mut World) {
+    for (additive, seed) in [(true, 0), (false, 1)] {
+        w.spawn((
+            Transform::at(0.0, VIEW_HEIGHT / 2.0, 0.5),
+            Emitter {
+                size: [0.01, 0.01],
+                color: [[0.0, 0.0, 0.0, 0.004], [0.0, 0.0, 0.0, 0.0]],
+                additive,
+                bound: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+                ..Emitter::sparks().rate(0.0).lifetime(1.0).seed(seed).burst(1)
+            },
+            Fx { until: ticks(1.0) },
+        ));
+    }
 }
 
 /// Swell each fireball and fade it from white-hot to dark red.

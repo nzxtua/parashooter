@@ -9,7 +9,8 @@
     "audio": true,
     "look": {
       "silence": [
-        "near-black"
+        "near-black",
+        "particles-uncovered"
       ]
     }
   },
