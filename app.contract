@@ -37,6 +37,8 @@ keyframes rise
 
 shape Hud
   score: number
+  // Kills so far in this Run, by kind: `foes` below lists them in order.
+  kills: number[]
   combo: number
   wave: number
   ammo: number
@@ -45,6 +47,9 @@ shape Hud
   over: bool
   spree: number
   spreeId: number
+
+// The nth of a list of numbers, 0 past its end.
+fn count(xs: number[], i: number): number = match xs.at(i) { case some(n) => n, case none => 0 }
 
 shape Viewport
   gpuTier: string
@@ -57,6 +62,10 @@ component Parashooter
   state master = 0.8 persist
   state sfx = 0.3 persist
   state voice = 1 persist
+  // Each category's switch: off silences it and keeps its level for later.
+  state masterOn = true persist
+  state sfxOn = true persist
+  state voiceOn = true persist
   state haptics = true persist
   state stickers = true persist
   // "", "full" or "lite": the player's, once chosen. Until then a weak GPU
@@ -65,11 +74,19 @@ component Parashooter
   // The ten best Runs, best first, each kept as score × 1000 + wave.
   state records: number[] = [] persist
   state showRecords = false
+  // "runs" or "kills": the table the records panel shows.
+  state recordsTab = "runs"
+  // Kills of every Run kept, by kind in the order of `foes`.
+  state totals: number[] = [0, 0, 0, 0, 0, 0, 0, 0] persist
   // This Run's place on the table (0 is the top), or -1 off it.
   state placed = -1
   resource hud = exactSurface("world") as shape Hud
   resource viewport = exactViewport() as shape Viewport
   derive lite = graphics == "lite" or (graphics == "" and viewport.gpuTier == "low")
+  derive foes = ["trooper", "heli", "cruise", "rocket", "shahed", "quad", "bomb", "bomber"]
+  derive foeNames = ["TROOPER", "HELICOPTER", "CRUISE MISSILE", "ROCKET", "SHAHED DRONE", "QUADCOPTER", "BOMB", "BOMBER"]
+  derive totalKills = sum(totals)
+  derive topKill = match sortBy(totals, n => n, "desc").at(0) { case some(n) => max(n, 1), case none => 1 }
   derive best = match records.at(0) { case some(r) => floor(r / 1000), case none => 0 }
   derive spreeText = match ["DOUBLE KILL", "MULTI KILL", "MEGA KILL", "ULTRA KILL", "MONSTER KILL", "OUTSTANDING!"].at(hud.spree - 1) { case some(t) => t, case none => "" }
   derive spreeKills = match [2, 3, 5, 7, 10, 15].at(hud.spree - 1) { case some(n) => n, case none => 0 }
@@ -103,6 +120,12 @@ component Parashooter
     sfx = value
   action setVoice(value: number)
     voice = value
+  action setMasterOn(on: bool)
+    masterOn = on
+  action setSfxOn(on: bool)
+    sfxOn = on
+  action setVoiceOn(on: bool)
+    voiceOn = on
   action setHaptics(on: bool)
     haptics = on
   action setStickers(on: bool)
@@ -111,7 +134,10 @@ component Parashooter
     graphics = on ? "full" : "lite"
 
   action openRecords
+    recordsTab = "runs"
     showRecords = true
+  action showTab(tab: string)
+    recordsTab = tab
   action closeRecords
     showRecords = false
 
@@ -122,6 +148,7 @@ component Parashooter
       let rank = records.filter(r => r >= entry).length
       records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
       placed = rank < 10 ? rank : -1
+      totals = [0, 1, 2, 3, 4, 5, 6, 7].map(i => count(totals, i) + count(hud.kills, i))
     if haptics and text == "haptic:heavy"
       haptic("impact-heavy")
     if haptics and text == "haptic:medium"
@@ -136,6 +163,7 @@ component Parashooter
       let rank = records.filter(r => r >= entry).length
       records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
       placed = rank < 10 ? rank : -1
+      totals = [0, 1, 2, 3, 4, 5, 6, 7].map(i => count(totals, i) + count(hud.kills, i))
     playing = false
     paused = false
     run = run + 1
@@ -150,12 +178,12 @@ component Parashooter
   view
     main width="100%" height="100%" background-color="#070b1f" color="#e8f4ff" font-family="Chakra Petch" orientationlock="portrait"
       // The world is mounted, paused, behind the title, so the renderer is warm at the first touch.
-      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=master, sfx=sfx, voice=voice, lite=lite) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
+      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=(masterOn ? master : 0), sfx=(sfxOn ? sfx : 0), voice=(voiceOn ? voice : 0), lite=lite) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
         if playing and not hud.over
           row position="absolute" top=0 left=0 right=0 padding=16 align-items="flex-start" justify-content="space-between" pointer-events="none"
             column gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-left="3px solid #5ff2ff"
               text "SCORE" font-size=11 font-weight=600 letter-spacing=3 color="#7fb4c8"
-              text `${hud.score}` testId="score" font-size=30 font-weight=700 font-variant-numeric="tabular-nums" -exact-content-transition="numeric" text-shadow="0 0 10px #5ff2ff99"
+              text `${hud.score}` testId="score" font-size=30 font-weight=700 font-variant-numeric="tabular-nums" -exact-content-transition="numeric"
             row gap=10 align-items="center"
               column align-items="flex-end" gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-right="3px solid #ffb86b"
                 text "WAVE" font-size=11 font-weight=600 letter-spacing=3 color="#c8a07f"
@@ -166,7 +194,7 @@ component Parashooter
                 text (paused ? "▶" : "II") font-size=18 font-weight=700 color="#5ff2ff"
           if hud.combo > 1
             row position="absolute" left=0 right=0 bottom="24%" justify-content="center" pointer-events="none"
-              text `×${hud.combo}` testId="combo" animation="pop 300ms ease-out" font-size=34 font-weight=700 letter-spacing=2 color="#ffb86b" font-variant-numeric="tabular-nums" text-shadow="0 0 14px #ff8a3d"
+              text `×${hud.combo}` testId="combo" animation="pop 300ms ease-out" font-size=34 font-weight=700 letter-spacing=2 color="#ffb86b" font-variant-numeric="tabular-nums"
           row position="absolute" right=16 bottom=16 align-items="baseline" gap=4 padding="6px 12px" border-radius=4 background-color="#05101c8c" border-right=(hud.reload > 0 ? "3px solid #ffb02e" : (hud.ammo <= 10 ? "3px solid #ff5a4a" : "3px solid #5ff2ff")) pointer-events="none"
             if hud.reload > 0
               text "RELOADING" testId="reloading" animation="blink 400ms ease-in-out infinite alternate" font-size=14 font-weight=700 letter-spacing=3 color="#ffb02e" text-shadow="0 0 8px #ffb02e"
@@ -223,20 +251,26 @@ component Parashooter
             column gap=18 width="86%" max-width=360 padding=22 border-radius=6 background-color="#0b1830" border="1px solid #5ff2ff44" animation="rise 250ms ease-out"
               text "SETTINGS" font-size=18 font-weight=700 letter-spacing=6 color="#e8f4ff"
               column gap=6
-                row justify-content="space-between"
-                  text "MASTER" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
-                  text `${round(master * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
-                input type="range" min=0 max=1 step=0.05 value=master input=setMaster aria-label="Master volume" testId="master" accent-color="#5ff2ff" width="100%"
+                row justify-content="space-between" align-items="center"
+                  row gap=10 align-items="center"
+                    input type="checkbox" checked=masterOn change=setMasterOn aria-label="Sound on" testId="master-on" accent-color="#5ff2ff"
+                    text "MASTER" font-size=12 font-weight=600 letter-spacing=3 color=(masterOn ? "#7fb4c8" : "#7fb4c866")
+                  text (masterOn ? `${round(master * 100)}` : "OFF") font-size=12 font-weight=700 color=(masterOn ? "#e8f4ff" : "#e8f4ff66") font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=master input=setMaster disabled=(not masterOn) opacity=(masterOn ? 1 : 0.35) aria-label="Master volume" testId="master" accent-color="#5ff2ff" width="100%"
               column gap=6
-                row justify-content="space-between"
-                  text "EFFECTS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
-                  text `${round(sfx * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
-                input type="range" min=0 max=1 step=0.05 value=sfx input=setSfx aria-label="Effects volume" testId="sfx" accent-color="#5ff2ff" width="100%"
+                row justify-content="space-between" align-items="center"
+                  row gap=10 align-items="center"
+                    input type="checkbox" checked=sfxOn change=setSfxOn aria-label="Effects on" testId="sfx-on" accent-color="#5ff2ff"
+                    text "EFFECTS" font-size=12 font-weight=600 letter-spacing=3 color=(sfxOn ? "#7fb4c8" : "#7fb4c866")
+                  text (sfxOn ? `${round(sfx * 100)}` : "OFF") font-size=12 font-weight=700 color=(sfxOn ? "#e8f4ff" : "#e8f4ff66") font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=sfx input=setSfx disabled=(not sfxOn) opacity=(sfxOn ? 1 : 0.35) aria-label="Effects volume" testId="sfx" accent-color="#5ff2ff" width="100%"
               column gap=6
-                row justify-content="space-between"
-                  text "ANNOUNCER" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
-                  text `${round(voice * 100)}` font-size=12 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
-                input type="range" min=0 max=1 step=0.05 value=voice input=setVoice aria-label="Announcer volume" testId="voice" accent-color="#5ff2ff" width="100%"
+                row justify-content="space-between" align-items="center"
+                  row gap=10 align-items="center"
+                    input type="checkbox" checked=voiceOn change=setVoiceOn aria-label="Announcer on" testId="voice-on" accent-color="#5ff2ff"
+                    text "ANNOUNCER" font-size=12 font-weight=600 letter-spacing=3 color=(voiceOn ? "#7fb4c8" : "#7fb4c866")
+                  text (voiceOn ? `${round(voice * 100)}` : "OFF") font-size=12 font-weight=700 color=(voiceOn ? "#e8f4ff" : "#e8f4ff66") font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=voice input=setVoice disabled=(not voiceOn) opacity=(voiceOn ? 1 : 0.35) aria-label="Announcer volume" testId="voice" accent-color="#5ff2ff" width="100%"
               row justify-content="space-between" align-items="center"
                 text "HAPTICS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
                 input type="checkbox" checked=haptics change=setHaptics aria-label="Haptics" testId="haptics" accent-color="#5ff2ff"
@@ -252,19 +286,38 @@ component Parashooter
           column position="absolute" inset=0 align-items="center" justify-content="center" background-color="#070b1fd9" testId="records-panel"
             column gap=14 width="86%" max-width=360 padding=22 border-radius=6 background-color="#0b1830" border="1px solid #ffb86b44" animation="rise 250ms ease-out"
               text "RECORDS" font-size=18 font-weight=700 letter-spacing=6 color="#e8f4ff"
-              if records.length == 0
-                text "NO RUNS YET. HOLD THE SKY." testId="records-empty" font-size=12 font-weight=600 letter-spacing=2 color="#7fb4c8" padding="18px 0"
+              row gap=8
+                button press=showTab("runs") testId="tab-runs" aria-label="Runs" flex-grow=1 padding="8px 0" border-radius=3 background-color=(recordsTab == "runs" ? "#ffb86b26" : "#00000000") border=(recordsTab == "runs" ? "1px solid #ffb86b" : "1px solid #ffb86b33")
+                  text "RUNS" font-size=11 font-weight=700 letter-spacing=3 color=(recordsTab == "runs" ? "#ffd7a8" : "#c8a07f")
+                button press=showTab("kills") testId="tab-kills" aria-label="Kills" flex-grow=1 padding="8px 0" border-radius=3 background-color=(recordsTab == "kills" ? "#ffb86b26" : "#00000000") border=(recordsTab == "kills" ? "1px solid #ffb86b" : "1px solid #ffb86b33")
+                  text "KILLS" font-size=11 font-weight=700 letter-spacing=3 color=(recordsTab == "kills" ? "#ffd7a8" : "#c8a07f")
+              if recordsTab == "runs"
+                if records.length == 0
+                  text "NO RUNS YET. HOLD THE SKY." testId="records-empty" font-size=12 font-weight=600 letter-spacing=2 color="#7fb4c8" padding="18px 0"
+                else
+                  column gap=2
+                    row padding="0 10px" justify-content="space-between"
+                      text "#" width=28 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                      text "SCORE" flex-grow=1 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                      text "WAVE" font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                    for r, i in records key=i
+                      row padding="8px 10px" align-items="baseline" border-radius=3 background-color=(i == placed ? "#ffb86b26" : (i % 2 == 0 ? "#ffffff08" : "#00000000")) border-left=(i == placed ? "3px solid #ffb86b" : "3px solid #00000000") testId=`record-${i}`
+                        text `${i + 1}` width=28 font-size=13 font-weight=700 color=(i == 0 ? "#ffd7a8" : "#7fb4c8") font-variant-numeric="tabular-nums"
+                        text `${floor(r / 1000)}` flex-grow=1 font-size=(i == 0 ? 20 : 16) font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                        text `${r % 1000}` font-size=13 font-weight=600 color="#c8a07f" font-variant-numeric="tabular-nums"
               else
-                column gap=2
-                  row padding="0 10px" justify-content="space-between"
-                    text "#" width=28 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
-                    text "SCORE" flex-grow=1 font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
-                    text "WAVE" font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
-                  for r, i in records key=i
-                    row padding="8px 10px" align-items="baseline" border-radius=3 background-color=(i == placed ? "#ffb86b26" : (i % 2 == 0 ? "#ffffff08" : "#00000000")) border-left=(i == placed ? "3px solid #ffb86b" : "3px solid #00000000") testId=`record-${i}`
-                      text `${i + 1}` width=28 font-size=13 font-weight=700 color=(i == 0 ? "#ffd7a8" : "#7fb4c8") font-variant-numeric="tabular-nums"
-                      text `${floor(r / 1000)}` flex-grow=1 font-size=(i == 0 ? 20 : 16) font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
-                      text `${r % 1000}` font-size=13 font-weight=600 color="#c8a07f" font-variant-numeric="tabular-nums"
+                column gap=6 testId="kills-table"
+                  row padding="0 10px" justify-content="space-between" align-items="baseline"
+                    text "ALL RUNS" font-size=10 font-weight=600 letter-spacing=2 color="#7fb4c8"
+                    text `${totalKills}` testId="kills-total" font-size=20 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
+                  for name, i in foeNames key=i
+                    row padding="5px 10px" align-items="center" gap=10 border-radius=3 background-color=(i % 2 == 0 ? "#ffffff08" : "#00000000") opacity=(count(totals, i) > 0 ? 1 : 0.4) testId=`kills-${i}`
+                      image `assets/foes/${match foes.at(i) { case some(f) => f, case none => "bomb" }}.png` width=44 height=26 object-fit="contain" aria-hidden=true
+                      column flex-grow=1 gap=3 min-width=0
+                        text name font-size=10 font-weight=600 letter-spacing=2 color="#c8a07f"
+                        box height=2 border-radius=1 background-color="#5ff2ff22"
+                          box height=2 border-radius=1 background-color="#5ff2ff" width=`${round(count(totals, i) / topKill * 100)}%`
+                      text `${count(totals, i)}` font-size=16 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
               button press=closeRecords testId="close-records" aria-label="Done" padding="12px 0" border-radius=4 background-color="#ffb86b1a" border="1px solid #ffb86b"
                 text "DONE" font-size=14 font-weight=700 letter-spacing=4 color="#ffb86b"
         if playing and hud.over
@@ -276,4 +329,12 @@ component Parashooter
                 text "★ NEW RECORD" testId="new-record" animation="pop 400ms ease-out" font-size=16 font-weight=700 letter-spacing=4 color="#ffd7a8" text-shadow="0 0 12px #ffb86b"
               else
                 text (placed > 0 ? `#${placed + 1} ON THE BOARD · BEST ${best}` : `BEST ${best}`) font-size=12 font-weight=600 letter-spacing=3 color="#c8a07f"
+              column align-items="center" gap=6 testId="run-kills"
+                text `${sum(hud.kills)} ${sum(hud.kills) == 1 ? "KILL" : "KILLS"}` font-size=11 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                for line in [0, 4] key=line
+                  row gap=6
+                    for col in [0, 1, 2, 3] key=col
+                      column align-items="center" gap=2 width=64 opacity=(count(hud.kills, line + col) > 0 ? 1 : 0.35) testId=`run-kill-${line + col}`
+                        image `assets/foes/${match foes.at(line + col) { case some(f) => f, case none => "bomb" }}.png` width=52 height=30 object-fit="contain" aria-hidden=true
+                        text `${count(hud.kills, line + col)}` font-size=14 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
               text "TOUCH TO PLAY AGAIN" animation="blink 700ms ease-in-out infinite alternate" font-size=15 font-weight=700 letter-spacing=4 color="#ffb86b"

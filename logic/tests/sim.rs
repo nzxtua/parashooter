@@ -1,6 +1,6 @@
 use exact_game::{Environment, InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
-    BOMBER_EVERY, Chute, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Run, Shot, spawn_quad, spawn_trooper};
+    BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Run, Shot, spawn_quad, spawn_trooper};
 
 fn start() -> Sim<Parashooter> {
     let mut game: Sim<Parashooter> = sim_with_art!(Options {
@@ -126,6 +126,7 @@ fn a_shot_destroys_a_missile_for_its_points() {
             velocity_x: 0.0,
             points: 40,
             reach: [0.8, 0.3],
+            ..Missile::default()
         },
     ));
     finger(&mut game, PointerPhase::Down, 200.0, 100.0);
@@ -487,4 +488,77 @@ fn lite_graphics_play_the_same_run() {
         (run.score, run.wave, run.left, run.right, run.over, run.ammo, game.world().count::<Trooper>(|_| true))
     };
     assert_eq!(play(true), play(false));
+}
+
+fn kills(game: &Sim<Parashooter>, foe: Foe) -> u32 {
+    game.world().resource::<Run>().kills[foe as usize]
+}
+
+#[test]
+fn a_trooper_shot_through_the_parachute_is_one_kill_even_after_it_crashes() {
+    let mut game = start();
+    spawn_trooper(game.world_mut(), Vec3::new(3.0, 9.6, 0.0));
+    finger(&mut game, PointerPhase::Down, 300.0, 400.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 300.0, 400.0);
+    game.run(3000.0);
+    assert_eq!(game.world().count::<Trooper>(|t| t.falling), 0, "it has crashed");
+    assert_eq!(kills(&game, Foe::Trooper), 1);
+}
+
+#[test]
+fn a_crushed_landed_trooper_is_a_second_kill() {
+    let mut game = start();
+    land(&mut game, &[1.8]);
+    spawn_trooper(game.world_mut(), Vec3::new(1.8, 9.6, 0.0));
+    finger(&mut game, PointerPhase::Down, 257.0, 400.0);
+    game.run(50.0);
+    finger(&mut game, PointerPhase::Up, 257.0, 400.0);
+    game.run(1500.0);
+    assert_eq!(kills(&game, Foe::Trooper), 2);
+}
+
+#[test]
+fn each_shot_down_target_counts_under_its_own_kind() {
+    let mut game = start();
+    game.world_mut().spawn((
+        Transform::at(0.0, 16.0, 0.0),
+        Missile {
+            foe: Foe::Rocket,
+            velocity_x: 0.0,
+            points: 40,
+            reach: [0.8, 0.3],
+        },
+    ));
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    game.run(700.0);
+    let run = game.world().resource::<Run>();
+    let mut expected = [0; FOES];
+    expected[Foe::Rocket as usize] = 1;
+    assert_eq!(run.kills, expected);
+}
+
+#[test]
+fn a_shockwave_counts_what_it_clears_but_leaves_the_spree() {
+    let mut game = start();
+    let world = game.world_mut();
+    world.spawn((
+        Transform::at(-3.0, 14.0, 0.0),
+        Missile {
+            foe: Foe::Shahed,
+            points: 20,
+            reach: [0.5, 0.3],
+            ..Missile::default()
+        },
+    ));
+    spawn_quad(world, 1.0, 10.0, 0.0);
+    spawn_trooper(world, Vec3::new(-2.0, 12.0, 0.0));
+    spawn_crate(world, Vec3::new(0.0, 14.0, 0.0), Bonus::Shock);
+    shoot_up(&mut game);
+    game.run(800.0);
+    assert_eq!(kills(&game, Foe::Shahed), 1);
+    assert_eq!(kills(&game, Foe::Quad), 1);
+    assert_eq!(kills(&game, Foe::Trooper), 1);
+    assert_eq!(game.world().count::<Missile>(|_| true), 0);
+    assert_eq!(game.world().count::<Quad>(|_| true), 0);
 }

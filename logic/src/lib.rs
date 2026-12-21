@@ -1,4 +1,4 @@
-use exact_game::audio::{self, AudioListener, AudioSource, Sample, Spatial, Synth};
+use exact_game::audio::{self, AudioListener, AudioSource, Sample, Spatial};
 use exact_game::emitter::{Shape, WorldSpace};
 use exact_game::*;
 
@@ -142,6 +142,7 @@ const MISSILE_Y: std::ops::Range<f32> = 9.0..15.0;
 /// What crosses the sky: a cruise missile, a faster rocket that is worth more,
 /// and a slow Shahed drone on a buzzing piston engine.
 struct MissileKind {
+    foe: Foe,
     art: &'static str,
     /// Width and height in world units, from the pictures' proportions. In
     /// scale with the jet (18 m) and the helicopter (16 m), only the smallest
@@ -154,9 +155,9 @@ struct MissileKind {
     sound: &'static str,
 }
 const MISSILES: [MissileKind; 3] = [
-    MissileKind { art: "cruise.tex", size: [1.9, 0.39], speed: 4.6, points: 30, jet: true, sound: "jet" },
-    MissileKind { art: "rocket.tex", size: [1.8, 0.33], speed: 6.4, points: 40, jet: true, sound: "jet" },
-    MissileKind { art: "shahed.tex", size: [1.2, 0.59], speed: 2.6, points: 20, jet: false, sound: "moped" },
+    MissileKind { foe: Foe::Cruise, art: "cruise.tex", size: [1.9, 0.39], speed: 4.6, points: 30, jet: true, sound: "jet" },
+    MissileKind { foe: Foe::Rocket, art: "rocket.tex", size: [1.8, 0.33], speed: 6.4, points: 40, jet: true, sound: "jet" },
+    MissileKind { foe: Foe::Shahed, art: "shahed.tex", size: [1.2, 0.59], speed: 2.6, points: 20, jet: false, sound: "moped" },
 ];
 /// Quadcopters come from this Wave on, one at a time: each flies over the
 /// Turret, hovers, and drops a small bomb.
@@ -306,9 +307,25 @@ pub struct Bomber {
 }
 #[derive(Default, Component)]
 pub struct Bomb;
+/// What a Kill destroyed, in the order the menus list them.
+#[derive(Default, Clone, Copy, PartialEq, Debug, Data)]
+pub enum Foe {
+    #[default]
+    Trooper,
+    Heli,
+    Cruise,
+    Rocket,
+    Shahed,
+    Quad,
+    Bomb,
+    Bomber,
+}
+pub const FOES: usize = 8;
+
 /// A missile crossing the sky; shooting it scores its points.
 #[derive(Default, Component)]
 pub struct Missile {
+    pub foe: Foe,
     pub velocity_x: f32,
     pub points: u32,
     /// Half its width and height, where a shot hits it.
@@ -368,6 +385,8 @@ pub struct Ring {
 #[derive(Default, Resource)]
 pub struct Run {
     pub score: u32,
+    /// Kills so far, by `Foe`.
+    pub kills: [u32; FOES],
     /// Landed left and right of the Turret.
     pub left: u32,
     pub right: u32,
@@ -476,6 +495,15 @@ impl Game for Parashooter {
         "voice-outstanding.sound",
         "blast.sound",
         "boom.sound",
+        "shot.sound",
+        "tear.sound",
+        "hit.sound",
+        "pickup.sound",
+        "bonus-off.sound",
+        "rotor.sound",
+        "jet.sound",
+        "moped.sound",
+        "whine.sound",
     ];
     type Args = Options;
     fn actions() -> Actions {
@@ -701,6 +729,11 @@ impl Run {
         (1 + self.streak / COMBO_STEP).min(COMBO_MAX)
     }
 
+    /// Count a Kill of this kind; the points come from `hit`.
+    fn tally(&mut self, foe: Foe) {
+        self.kills[foe as usize] += 1;
+    }
+
     fn hit(&mut self, tick: u64, points: u32) {
         self.last_hit = Some(tick);
         self.streak += 1;
@@ -716,129 +749,14 @@ pub struct Mix {
 }
 
 fn sounds(w: &mut World) {
-    w.sounds([
-        // Each barrel's report: a dull thump, low-passed so a long burst does not tire.
-        (
-            "shot",
-            Synth::noise()
-                .lowpass_hz(650.)
-                .decay(0.09)
-                .seconds(0.12)
-                .gain(0.6)
-                .layer(Synth::sine(140.).slide(-190.).decay(0.09).seconds(0.11).gain(0.5)),
-        ),
-        // The rotor's beat: one slap per blade pass, a sub thud under it, a
-        // little rush and the engine's growl, kept low so it does not tire.
-        (
-            "rotor",
-            Synth::saw(9.5)
-                .highpass_hz(60.)
-                .lowpass_hz(450.)
-                .sustain(1.)
-                .seconds(2.)
-                .gain(0.6)
-                .layer(Synth::square(19.).lowpass_hz(200.).sustain(1.).seconds(2.).gain(0.15))
-                .layer(Synth::noise().lowpass_hz(400.).sustain(1.).seconds(2.).gain(0.025))
-                .layer(Synth::saw(380.).lowpass_hz(700.).sustain(1.).seconds(2.).gain(0.01))
-                .looped(),
-        ),
-        (
-            "jet",
-            Synth::noise()
-                .lowpass_hz(1600.)
-                .sustain(1.)
-                .seconds(2.)
-                .gain(0.35)
-                .layer(Synth::saw(160.).lowpass_hz(500.).sustain(1.).seconds(2.).gain(0.05))
-                .looped(),
-        ),
-        // The Shahed's two-stroke: a coarse low buzz, two saws beating a little apart.
-        (
-            "moped",
-            Synth::saw(92.)
-                .lowpass_hz(900.)
-                .sustain(1.)
-                .seconds(2.)
-                .gain(0.22)
-                .layer(Synth::saw(95.5).lowpass_hz(900.).sustain(1.).seconds(2.).gain(0.18))
-                .layer(Synth::square(46.).lowpass_hz(250.).sustain(1.).seconds(2.).gain(0.08))
-                .looped(),
-        ),
-        // A quadcopter's four small props: a thin, high whine.
-        (
-            "whine",
-            Synth::saw(212.)
-                .highpass_hz(150.)
-                .lowpass_hz(1800.)
-                .sustain(1.)
-                .seconds(2.)
-                .gain(0.06)
-                .layer(Synth::saw(217.).highpass_hz(150.).lowpass_hz(1800.).sustain(1.).seconds(2.).gain(0.05))
-                .layer(Synth::noise().highpass_hz(900.).lowpass_hz(1600.).sustain(1.).seconds(2.).gain(0.02))
-                .looped(),
-        ),
-        // A canopy ripping: a buzzing low saw, high-passed to its edges, rising.
-        (
-            "tear",
-            Synth::saw(38.)
-                .slide(14.)
-                .highpass_hz(1800.)
-                .lowpass_hz(7000.)
-                .attack(0.01)
-                .decay(0.24)
-                .seconds(0.26)
-                .gain(0.5)
-                .layer(Synth::noise().highpass_hz(3500.).decay(0.08).seconds(0.1).gain(0.15)),
-        ),
-        // A helmet struck: two off-ratio tones and a tick, for a short metal ring.
-        (
-            "hit",
-            Synth::square(620.)
-                .lowpass_hz(2400.)
-                .decay(0.06)
-                .seconds(0.08)
-                .gain(0.22)
-                .layer(Synth::triangle(1430.).decay(0.14).seconds(0.16).gain(0.25))
-                .layer(Synth::noise().highpass_hz(3000.).decay(0.02).seconds(0.03).gain(0.3)),
-        ),
-        // A radio chirp: a squelch and a trill inside the radio's band.
-        (
-            "pickup",
-            Synth::square(1150.)
-                .vibrato_hz(16.)
-                .vibrato_depth(4.)
-                .highpass_hz(700.)
-                .lowpass_hz(3000.)
-                .sustain(1.)
-                .seconds(0.24)
-                .gain(0.16)
-                .layer(Synth::noise().highpass_hz(1800.).lowpass_hz(4500.).decay(0.05).seconds(0.06).gain(0.18)),
-        ),
-        // The radio keyed off: a falling beep, then the hiss of an open channel.
-        (
-            "bonus-off",
-            Synth::square(900.)
-                .slide(-30.)
-                .highpass_hz(600.)
-                .lowpass_hz(2600.)
-                .sustain(1.)
-                .release(0.04)
-                .seconds(0.16)
-                .gain(0.14)
-                .layer(
-                    Synth::noise()
-                        .highpass_hz(1500.)
-                        .lowpass_hz(5000.)
-                        .attack(0.12)
-                        .decay(0.14)
-                        .seconds(0.26)
-                        .gain(0.14),
-                ),
-        ),
-    ]);
+    // Synthesized ahead of time by tools/sounds: a synth's PCM would be
+    // rendered again on the frame thread each time it starts after silence.
+    w.sounds(
+        ["shot", "tear", "hit", "pickup", "bonus-off", "blast", "boom"]
+            .map(|name| (name, Sample::new(format!("{name}.sound")))),
+    );
+    w.sounds(["rotor", "jet", "moped", "whine"].map(|name| (name, Sample::new(format!("{name}.sound")).looped())));
     w.sounds(VOICES.map(|name| (name, Sample::new(format!("{name}.sound")))));
-    // Long enough that synthesis would stall a frame: see tools/booms.mjs.
-    w.sounds(["blast", "boom"].map(|name| (name, Sample::new(format!("{name}.sound")))));
 }
 
 /// Play an effect at the player's effects volume.
@@ -904,6 +822,7 @@ fn loops(w: &mut World) {
 fn publish(w: &World) {
     let run = w.resource::<Run>();
     w.publish("score", run.score);
+    w.publish("kills", Value::List(run.kills.iter().map(|&n| Value::Number(n as f64)).collect()));
     w.publish("combo", run.combo());
     w.publish("wave", run.wave);
     w.publish("over", run.over);
@@ -1260,13 +1179,23 @@ fn shots(w: &mut World) {
         match hit {
             Hit::Heli(e) => {
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, 20);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 20);
+                run.tally(Foe::Heli);
+                drop(run);
                 kill(w);
                 explode(w, at, 1.0);
             }
             Hit::Body(e) => {
+                // One whose parachute was shot through already counted.
+                let counted = w.get::<Trooper>(e).is_some_and(|t| t.falling);
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, 10);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 10);
+                if !counted {
+                    run.tally(Foe::Trooper);
+                }
+                drop(run);
                 kill(w);
                 sfx(w, "hit", 1.0);
                 burst(w, at, [4.0, 2.0, 0.6], SMOKE, 16);
@@ -1274,33 +1203,48 @@ fn shots(w: &mut World) {
             Hit::Chute(e) => {
                 burst(w, at, [1.2, 4.0, 3.6], [0.6, 0.55, 0.9], 14);
                 tear_chute(w, e);
-                w.resource_mut::<Run>().hit(tick, 10);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 10);
+                run.tally(Foe::Trooper);
+                drop(run);
                 kill(w);
                 sfx(w, "tear", 1.0);
             }
             Hit::Bomber(e) => {
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, 50);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 50);
+                run.tally(Foe::Bomber);
+                drop(run);
                 kill(w);
                 explode(w, at, 1.4);
                 w.emit("haptic:medium");
             }
             Hit::Bomb(e) => {
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, 40);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 40);
+                run.tally(Foe::Bomb);
+                drop(run);
                 kill(w);
                 explode(w, at, 0.9);
                 w.emit("haptic:heavy");
             }
-            Hit::Missile(e, points) => {
+            Hit::Missile(e, foe, points) => {
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, points);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, points);
+                run.tally(foe);
+                drop(run);
                 kill(w);
                 explode(w, at, 0.8);
             }
             Hit::Quad(e) => {
                 w.despawn(e);
-                w.resource_mut::<Run>().hit(tick, 25);
+                let mut run = w.resource_mut::<Run>();
+                run.hit(tick, 25);
+                run.tally(Foe::Quad);
+                drop(run);
                 kill(w);
                 explode(w, at, 0.6);
             }
@@ -1321,7 +1265,7 @@ enum Hit {
     Chute(Entity),
     Bomber(Entity),
     Bomb(Entity),
-    Missile(Entity, u32),
+    Missile(Entity, Foe, u32),
     Quad(Entity),
     Crate(Entity, Bonus),
 }
@@ -1357,7 +1301,7 @@ fn target_at(w: &World, at: Vec3) -> Option<Hit> {
     for (e, (pose, missile)) in w.query::<(&Transform, &Missile)>().iter() {
         let d = at - pose.position;
         if d.x.abs() < missile.reach[0] && d.y.abs() < missile.reach[1] {
-            return Some(Hit::Missile(e, missile.points));
+            return Some(Hit::Missile(e, missile.foe, missile.points));
         }
     }
     for (e, (pose, _)) in w.query::<(&Transform, &Quad)>().iter() {
@@ -1556,6 +1500,7 @@ fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind) -> Entity
     let missile = w.spawn((
         Transform::at(from * OFFSCREEN_X, y, 0.0),
         Missile {
+            foe: kind.foe,
             velocity_x: -from * kind.speed,
             points: kind.points,
             // A thin body is hard to hit on a phone, so its reach is never thinner.
@@ -1750,6 +1695,7 @@ fn troopers(w: &mut World) {
                 run.right -= 1;
             }
             run.hit(tick, 30);
+            run.tally(Foe::Trooper);
             drop(run);
             kill(w);
             sfx(w, "hit", 1.0);
@@ -2321,33 +2267,43 @@ fn open_crate(w: &mut World, bonus: Bonus) {
     }
 }
 
-/// Clear everything in the air; Landed Troopers stay.
+/// Clear everything in the air, missiles and drones too; Landed Troopers stay.
 fn shockwave(w: &mut World) {
     let tick = w.tick();
-    let mut cleared: Vec<(Entity, u32)> = Vec::new();
-    cleared.extend(w.query::<&Heli>().iter().map(|(e, _)| (e, 20)));
-    cleared.extend(w.query::<&Bomber>().iter().map(|(e, _)| (e, 50)));
-    cleared.extend(w.query::<&Bomb>().iter().map(|(e, _)| (e, 40)));
-    cleared.extend(w.query::<&Crate>().iter().filter(|(_, c)| !c.landed).map(|(e, _)| (e, 0)));
+    let mut cleared: Vec<(Entity, Option<Foe>, u32)> = Vec::new();
+    cleared.extend(w.query::<&Heli>().iter().map(|(e, _)| (e, Some(Foe::Heli), 20)));
+    cleared.extend(w.query::<&Bomber>().iter().map(|(e, _)| (e, Some(Foe::Bomber), 50)));
+    cleared.extend(w.query::<&Bomb>().iter().map(|(e, _)| (e, Some(Foe::Bomb), 40)));
+    cleared.extend(w.query::<&Missile>().iter().map(|(e, m)| (e, Some(m.foe), m.points)));
+    cleared.extend(w.query::<&Quad>().iter().map(|(e, _)| (e, Some(Foe::Quad), 25)));
+    cleared.extend(w.query::<&Crate>().iter().filter(|(_, c)| !c.landed).map(|(e, _)| (e, None, 0)));
+    // A Trooper whose parachute was shot through counted already.
     cleared.extend(
         w.query::<&Trooper>()
             .iter()
             .filter(|(_, t)| !t.landed)
-            .map(|(e, _)| (e, 10)),
+            .map(|(e, t)| (e, (!t.falling).then_some(Foe::Trooper), 10)),
     );
     let vehicles: Vec<(Vec3, f32)> = w
         .query::<(&Transform, &Heli)>()
         .iter()
         .map(|(_, (p, _))| (p.position, 0.8))
         .chain(w.query::<(&Transform, &Bomber)>().iter().map(|(_, (p, _))| (p.position, 1.1)))
+        .chain(w.query::<(&Transform, &Missile)>().iter().map(|(_, (p, _))| (p.position, 0.8)))
+        .chain(w.query::<(&Transform, &Quad)>().iter().map(|(_, (p, _))| (p.position, 0.6)))
         .collect();
     for (at, scale) in vehicles {
         explode(w, at, scale);
     }
-    for (e, points) in cleared {
+    // A Shockwave scores and counts its Kills but leaves the Spree alone.
+    for (e, foe, points) in cleared {
         w.despawn(e);
+        let mut run = w.resource_mut::<Run>();
         if points > 0 {
-            w.resource_mut::<Run>().hit(tick, points);
+            run.hit(tick, points);
+        }
+        if let Some(foe) = foe {
+            run.tally(foe);
         }
     }
     w.spawn((

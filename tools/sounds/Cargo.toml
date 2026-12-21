@@ -1,0 +1,11 @@
+[package]
+name = "parashooter-sounds"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+exact-game = { path = "../../.exact/checkout/game/engine" }
+exact-game-audio = { path = "../../.exact/checkout/game/audio" }
+
+[workspace]

@@ -12,6 +12,7 @@ Parashooter is a small portrait Android arcade shooter built on Expo's Exact fra
 | **Trooper** | A parachutist dropped by a helicopter. | soldier, enemy |
 | **Landed** | A Trooper who reached the ground alive and stays left or right of the Turret. | leaked, passed |
 | **Combo** | The score multiplier. It grows with consecutive hits and resets on a miss. | streak, chain |
+| **Kill** | An enemy destroyed by the player, whether by a shot, a falling Trooper or a Shockwave. Each enemy is at most one Kill; a Crate is not an enemy. | frag, destroyed |
 | **Crate** | A box on a parachute. Shooting it triggers its bonus at once. | power-up box, loot |
 | **Lightbox** | The visual style: layered cut paper at night, lit by neon. Paper is the world, neon is the action. | neon theme, paper theme |
 
