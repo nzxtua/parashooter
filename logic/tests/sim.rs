@@ -1,7 +1,7 @@
 use exact_game::{Environment, InputEvent, PointerPhase, Sim, Sprite, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
     ARMOUR_HITS, Cause,
-    BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Rotor, Run, Shot, spawn_quad, spawn_trooper};
+    BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, PIVOT, Parashooter, Quad, Rotor, Run, Shot, Wreck, spawn_quad, spawn_trooper};
 
 fn start() -> Sim<Parashooter> {
     let mut game: Sim<Parashooter> = sim_with_art!(Options {
@@ -777,4 +777,76 @@ fn a_quadcopter_leans_into_its_flight_and_levels_out() {
         game.run(100.0);
     }
     assert_eq!(frame(&game), level, "hovering");
+}
+
+#[test]
+fn a_trooper_carried_on_by_the_flight_still_lands_in_his_lane() {
+    let mut game = start();
+    game.world_mut().spawn((
+        Transform::at(-6.0, 16.0, 0.0),
+        Heli { velocity_x: 2.4, drops: [-2.5; 3], load: 1, ..Heli::default() },
+    ));
+    let place = |game: &Sim<Parashooter>| -> Option<Vec3> {
+        game.world().query::<(&Transform, &Trooper)>().iter().map(|(_, (pose, _))| pose.position).find(|at| at.x < 0.0)
+    };
+    while place(&game).is_none() {
+        game.run(1000.0 / 120.0);
+    }
+    assert!(place(&game).unwrap().x < -3.2, "let go early");
+    game.run(3000.0);
+    let x = place(&game).unwrap().x;
+    assert!((x + 2.5).abs() < 0.03, "{x}");
+}
+
+#[test]
+fn a_downed_helicopter_crashes_clear_of_the_turret() {
+    for from in [-1.0, 1.0] {
+        let mut game = start();
+        // Its flight would bring it down right on the Turret.
+        game.world_mut().spawn((Transform::at(0.0, 16.0, 0.0), Heli { velocity_x: 0.2 * from, ..Heli::default() }));
+        shoot_up(&mut game);
+        let mut last = None;
+        for _ in 0..400 {
+            game.run(1000.0 / 120.0);
+            let now = game.world().query::<(&Transform, &Wreck)>().iter().map(|(_, (pose, _))| pose.position).next();
+            if last.is_some() && now.is_none() {
+                break;
+            }
+            last = now;
+        }
+        let at: Vec3 = last.expect("it was shot down");
+        assert!(at.y < GROUND_Y + 0.6 && (at.x - PIVOT.x) * from > 2.0, "{at}");
+        assert!(game.world().resource::<Run>().down.is_none());
+    }
+}
+
+#[test]
+fn a_bomb_gathers_speed_and_strikes_on_time() {
+    let mut game = start();
+    // 13 above where it strikes: five seconds at its mean speed.
+    let bomb = spawn_bomb(game.world_mut(), Vec3::new(0.0, PIVOT.y + 13.5, 0.0), 1.0);
+    game.run(2500.0);
+    let y = game.world().get::<Transform>(bomb).unwrap().position.y;
+    assert!(y > PIVOT.y + 0.5 + 13.0 / 2.0 + 1.0, "slow at first: {y}");
+    game.run(2400.0);
+    assert!(game.world().resource::<Run>().down.is_none());
+    game.run(200.0);
+    assert_eq!(game.world().resource::<Run>().down.map(|_| ()), Some(()));
+}
+
+#[test]
+fn a_shockwave_reaches_the_near_before_the_far() {
+    let mut game = start();
+    let near = spawn_trooper(game.world_mut(), Vec3::new(-2.0, 6.0, 0.0));
+    let far = spawn_trooper(game.world_mut(), Vec3::new(3.0, 18.0, 0.0));
+    spawn_crate(game.world_mut(), Vec3::new(0.0, 10.0, 0.0), Bonus::Shock);
+    shoot_up(&mut game);
+    let gone = |game: &Sim<Parashooter>, e| game.world().get::<Trooper>(e).is_none();
+    while !gone(&game, near) {
+        game.run(1000.0 / 120.0);
+        assert!(game.world().tick() < 240);
+    }
+    assert!(!gone(&game, far));
+    game.run(600.0);
+    assert!(gone(&game, far));
 }

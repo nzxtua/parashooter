@@ -149,6 +149,24 @@ const DENT_FLASH_S: f32 = 0.09;
 const KNOCK_Y: f32 = 0.22;
 /// A Trooper's centre when standing.
 const STAND: f32 = 0.425;
+
+/// What leaves a helicopter keeps its speed and loses it to the air over this
+/// long. It is let go early by the distance that takes, to land in its lane.
+const DRIFT_S: f32 = 0.35;
+/// How fast a canopy's jerk dies away, and how fast it bounces.
+const JERK_FADE: f32 = 2.5;
+const JERK_RATE: f32 = 9.0;
+/// From the door to a canopy that has caught the air, and until nothing is left of the jerk.
+const OPEN_S: f32 = 0.55;
+const JUMP_S: f32 = 2.5;
+
+/// A downed helicopter's fall: its pull, and the least distance from the Turret
+/// it hits the ground at, so that no wreck looks like the end of the Run.
+const WRECK_PULL: f32 = 7.0;
+const WRECK_CLEAR: f32 = 2.4;
+/// Its art, nose down 0°, 6° … 48°, three square cells a row.
+const WRECK_CELL: u16 = 332;
+const WRECK_CELLS: u16 = 9;
 /// A Trooper without a parachute drops like a stone.
 const STONE_SPEED: f32 = 9.0;
 /// How far a falling Trooper reaches to crush a Landed one below.
@@ -190,7 +208,9 @@ const WARN_S: f32 = 8.0;
 const BOMBER_S: f32 = 10.0;
 const BOMBER_Y: f32 = 18.4;
 const BOMBER_SPEED: f32 = 4.0;
+/// A bomb's mean speed, which times its fall, and the speed it is let go at.
 const BOMB_SPEED: f32 = 2.6;
+const BOMB_START: f32 = 1.0;
 /// Missiles cross the sky from this Wave on, at random heights and gaps.
 const MISSILE_FROM_WAVE: u32 = 2;
 const MISSILE_GAP_S: std::ops::Range<f32> = 6.0..11.0;
@@ -240,6 +260,8 @@ const QUAD_HOVER_S: f32 = 2.5;
 /// Bombs drawn at these scales of bomb.tex; both keep the same generous reach.
 const BOMBER_BOMB: f32 = 0.75;
 const QUAD_BOMB: f32 = 0.3;
+/// Where a bomb strikes the Turret.
+const BOMB_HIT_Y: f32 = PIVOT.y + 0.5;
 /// bomb.tex: the bomb, 160 texels long, as it wobbles.
 const BOMB_ART: Turned = Turned { step: 1.0, half: 4, cols: 9, cell: [60, 168] };
 /// A helicopter drops a Crate instead of a Trooper this often.
@@ -322,6 +344,20 @@ pub struct Trooper {
     pub wounds: u32,
     /// Offsets its swing under the canopy from its neighbours'.
     pub phase: f32,
+}
+/// Fresh out of a helicopter: it drifts on, and its canopy opens with a jerk.
+#[derive(Default, Component)]
+pub struct Jump {
+    pub since: f32,
+    pub velocity_x: f32,
+    /// The speed it settles to under its canopy.
+    pub fall: f32,
+}
+/// A downed helicopter on its way to the ground. Only for show: it hits nothing.
+#[derive(Default, Component)]
+pub struct Wreck {
+    pub since: f32,
+    pub velocity: Vec3,
 }
 /// A figure on the ground drawn as a puppet (a Landed Trooper, a Courier): the
 /// run cycle's phase, how far into a run it is (0 stands, 1 runs), which way
@@ -441,7 +477,11 @@ pub struct Bomber {
     pub dropped: bool,
 }
 #[derive(Default, Component)]
-pub struct Bomb;
+pub struct Bomb {
+    /// Its speed down now, and how much it gains a second.
+    pub speed: f32,
+    pub pull: f32,
+}
 /// What a Kill destroyed, in the order the menus list them.
 #[derive(Default, Clone, Copy, PartialEq, Debug, Data)]
 pub enum Foe {
@@ -653,6 +693,7 @@ impl Game for Parashooter {
         "shahed.tex",
         "shahed-dive.tex",
         "heli-armoured.tex",
+        "heli-wreck.tex",
         "digits.tex",
         "quad.tex",
         "quad-empty.tex",
@@ -698,6 +739,8 @@ impl Game for Parashooter {
         w.register::<Spatial>();
         w.register::<Heli>();
         w.register::<Trooper>();
+        w.register::<Jump>();
+        w.register::<Wreck>();
         w.register::<Limb>();
         w.register::<Figure>();
         w.register::<Cell>();
@@ -875,6 +918,8 @@ impl Game for Parashooter {
         turret(w, input);
         shots(w);
         helis(w);
+        jumps(w);
+        wrecks(w);
         missiles(w);
         quads(w);
         troopers(w);
@@ -1547,7 +1592,7 @@ fn shots(w: &mut World) {
                     dent(w, e, armour, at);
                     continue;
                 }
-                w.despawn(e);
+                wreck(w, e);
                 down(w, Foe::Heli, at, heli_points(armoured));
                 explode(w, at, 1.0);
             }
@@ -1729,7 +1774,8 @@ fn target_at(w: &World, at: Vec3) -> Option<Hit> {
             return Some(Hit::Body(e));
         }
         // The parachute is a large target, so the skill shot is fair on a phone.
-        if !trooper.falling && d.x.abs() < 0.7 && (0.4..1.5).contains(&d.y) {
+        let open = w.get::<Jump>(e).is_none_or(|jump| clock(w) - jump.since >= OPEN_S);
+        if open && !trooper.falling && d.x.abs() < 0.7 && (0.4..1.5).contains(&d.y) {
             return Some(Hit::Chute(e));
         }
     }
@@ -1875,12 +1921,12 @@ fn helis(w: &mut World) {
         heli.knock = knock;
         let x = pose.position.x;
         if heli.dropped < heli.load {
-            let drop_x = heli.drops[heli.dropped as usize];
+            let drop_x = heli.drops[heli.dropped as usize] - heli.velocity_x * DRIFT_S;
             if (x - drop_x) * heli.velocity_x >= 0.0 {
                 let cargo = heli.cargo.filter(|_| heli.dropped == 0);
                 heli.dropped += 1;
                 // Level, whatever hit it: a seed's attack is the same for all.
-                drops.push((Vec3::new(drop_x, pose.position.y - knock - 0.9, 0.0), cargo));
+                drops.push((Vec3::new(drop_x, pose.position.y - knock - 0.35, 0.0), heli.velocity_x, cargo));
             }
         }
         if x * heli.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
@@ -1890,11 +1936,159 @@ fn helis(w: &mut World) {
     for e in gone {
         w.despawn(e);
     }
-    for (at, cargo) in drops {
-        match cargo {
-            Some(bonus) => spawn_crate(w, at, bonus),
-            None => spawn_trooper(w, at),
+    let wave = w.resource::<Run>().wave;
+    for (at, velocity_x, cargo) in drops {
+        let (e, fall) = match cargo {
+            Some(bonus) => (spawn_crate(w, at, bonus), CRATE_FALL),
+            None => (spawn_trooper(w, at), fall_speed(wave)),
         };
+        // Out from behind the hull.
+        w.get_mut::<Transform>(e).unwrap().position.z = -0.2;
+        w.insert(e, Jump { since: now, velocity_x, fall });
+    }
+}
+
+/// How far open a canopy is this long after the jump: past full, then back.
+fn opening(age: f32) -> f32 {
+    let t = age / OPEN_S;
+    if t < 1.0 { 0.1 + 0.9 * t * t * t } else { 1.0 + 0.16 * math::exp(-(age - OPEN_S) * 6.0) * math::sin((age - OPEN_S) * 14.0) }
+}
+
+/// Carry what has just left a helicopter: it slows from the flight's speed, and
+/// drops faster than it will under its canopy until that jerks it back.
+fn jumps(w: &mut World) {
+    let dt = w.dt() * pace(w);
+    let now = clock(w);
+    let mut open = std::collections::BTreeMap::new();
+    let mut done = Vec::new();
+    for (e, (pose, jump)) in w.query::<(&mut Transform, &mut Jump)>().iter() {
+        let age = now - jump.since;
+        let left = math::exp(-dt / DRIFT_S);
+        pose.position.x += jump.velocity_x * DRIFT_S * (1.0 - left);
+        jump.velocity_x *= left;
+        // On top of the steady fall: from a standstill to past it, and back.
+        pose.position.y += jump.fall * math::exp(-age * JERK_FADE) * math::cos(age * JERK_RATE) * dt;
+        let wide = if age < JUMP_S { opening(age) } else { 1.0 };
+        open.insert(e, wide);
+        if age >= JUMP_S {
+            pose.position.z = 0.0;
+            done.push(e);
+        }
+    }
+    // The canopy streams out first, then fills, from where its straps meet.
+    for (_, (parent, pose, sprite, chute)) in w.query::<(&Parent, &mut Transform, &Sprite, &Chute)>().iter() {
+        if let Some(&wide) = open.get(&parent.0).filter(|_| chute.torn.is_none()) {
+            let foot = pose.position.y - sprite.size[1] * 0.5 * pose.scale.y;
+            pose.scale = Vec3::new(wide, math::sqrt(wide), 1.0);
+            pose.position.y = foot + sprite.size[1] * 0.5 * pose.scale.y;
+        }
+    }
+    for e in done {
+        w.remove::<Jump>(e);
+    }
+}
+
+/// Swap a downed helicopter for its burning hull, falling on along its flight.
+fn wreck(w: &mut World, heli: Entity) {
+    let at = w.get::<Transform>(heli).unwrap().position;
+    let velocity_x = w.get::<Heli>(heli).unwrap().velocity_x;
+    w.despawn(heli);
+    // It lands beside the Turret, never on it.
+    let falls = math::sqrt(2.0 * (at.y - GROUND_Y).max(0.1) / WRECK_PULL);
+    let mut goal = at.x + velocity_x * 0.7 * falls;
+    if goal.abs() < WRECK_CLEAR {
+        goal = WRECK_CLEAR.copysign(goal);
+    }
+    let since = clock(w);
+    let wreck = w.spawn((
+        Transform::at(at.x, at.y, -0.25),
+        Wreck { since, velocity: Vec3::new((goal - at.x) / falls, 0.0, 0.0) },
+    ));
+    // The art faces left; flip it to fly right.
+    let size = 2.7 / 320.0 * f32::from(WRECK_CELL);
+    w.spawn((
+        Parent(wreck),
+        Transform::default(),
+        Sprite {
+            flip: [velocity_x > 0.0, false],
+            frame: [0, 0, WRECK_CELL, WRECK_CELL],
+            ..Sprite::new("heli-wreck.tex", [size, size])
+        },
+        Daylit { strength: 0.7, haze: 0.0 },
+        Cover,
+    ));
+    let trail = Emitter { shape: Shape::Sphere(0.25), bound: [-6.0, -3.0, -1.0, 6.0, 18.0, 1.0], ..Emitter::sparks() };
+    w.spawn((
+        Parent(wreck),
+        Transform::at(0.0, 0.1, -0.1),
+        WorldSpace::default(),
+        Emitter {
+            rate: 55.0,
+            lifetime: 1.6,
+            speed: 0.5,
+            spread: 0.8,
+            drag: 1.0,
+            gravity: Vec3::new(0.0, 0.7, 0.0),
+            size: [0.45, 1.5],
+            color: [[0.1, 0.095, 0.09, 0.8], [0.28, 0.28, 0.28, 0.0]],
+            additive: false,
+            ..trail.clone()
+        },
+        puffs(),
+    ));
+    w.spawn((
+        Parent(wreck),
+        Transform::at(0.0, 0.1, 0.1),
+        WorldSpace::default(),
+        Emitter {
+            rate: 90.0,
+            lifetime: 0.35,
+            speed: 0.8,
+            gravity: Vec3::new(0.0, 1.5, 0.0),
+            size: [0.75, 0.2],
+            color: [[5.0, 1.8, 0.35, 0.7], [2.4, 0.3, 0.05, 0.0]],
+            seed: 1,
+            ..trail
+        },
+        puffs(),
+    ));
+}
+
+/// Drop the wrecks, noses going down, to blow up on the ground.
+fn wrecks(w: &mut World) {
+    let dt = w.dt() * pace(w);
+    let now = clock(w);
+    let mut cells = std::collections::BTreeMap::new();
+    let mut crashed = Vec::new();
+    for (e, (pose, wreck)) in w.query::<(&mut Transform, &mut Wreck)>().iter() {
+        wreck.velocity.y -= WRECK_PULL * dt;
+        pose.position += wreck.velocity * dt;
+        let cell = ((now - wreck.since) * 6.0) as u16;
+        cells.insert(e, cell.min(WRECK_CELLS - 1));
+        if pose.position.y <= GROUND_Y + 0.3 {
+            crashed.push((e, pose.position));
+        }
+    }
+    for (_, (parent, sprite)) in w.query::<(&Parent, &mut Sprite)>().iter() {
+        if let Some(cell) = cells.get(&parent.0) {
+            sprite.frame = [cell % 3 * WRECK_CELL, cell / 3 * WRECK_CELL, WRECK_CELL, WRECK_CELL];
+        }
+    }
+    let tick = w.tick();
+    for (e, at) in crashed {
+        // The hull is gone, but the smoke it left behind thins out in its own time.
+        for (_, (parent, trail)) in w.query::<(&Parent, &mut Emitter)>().iter() {
+            if parent.0 == e {
+                trail.running = false;
+            }
+        }
+        let hull = w.query::<(&Parent, &Sprite)>().iter().find(|(_, (parent, _))| parent.0 == e).map(|(e, _)| e);
+        w.despawn(hull.unwrap());
+        w.remove::<Wreck>(e);
+        w.insert(e, Fx { until: tick + ticks(1.7) });
+        if at.x.abs() < OFFSCREEN_X {
+            explode(w, at, 0.8);
+        }
     }
 }
 
@@ -2230,6 +2424,8 @@ fn troopers(w: &mut World) {
 /// back against it; a tumble once it is holed; and a springy squash on landing.
 fn poses(w: &mut World) {
     let t = clock(w);
+    let thrown: std::collections::BTreeMap<_, _> =
+        w.query::<&Jump>().iter().map(|(e, jump)| (e, (t - jump.since, jump.velocity_x.signum()))).collect();
     // Each figure's turn, and the point it turns about, from the body's middle.
     let mut turns = Vec::new();
     for (e, (pose, trooper)) in w.query::<(&mut Transform, &Trooper)>().iter() {
@@ -2246,7 +2442,11 @@ fn poses(w: &mut World) {
             turns.push((e, flail * 0.45 * math::sin(age * 11.0 + trooper.phase), 0.0));
         } else {
             // Swinging under the canopy from where its straps meet.
-            let swing = 0.16 * math::sin(t * 1.7 + trooper.phase) + 0.03 * math::sin(t * 4.3 + trooper.phase);
+            let mut swing = 0.16 * math::sin(t * 1.7 + trooper.phase) + 0.03 * math::sin(t * 4.3 + trooper.phase);
+            if let Some(&(age, along)) = thrown.get(&e) {
+                // The canopy brakes first, so the body swings on ahead of it.
+                swing += along * 0.5 * math::exp(-age * 1.6) * math::sin(age * 4.5);
+            }
             turns.push((e, swing, STRAPS));
         }
     }
@@ -2675,7 +2875,12 @@ pub fn spawn_bomber(w: &mut World, from: f32) -> Entity {
 /// A painted bomb falling nose down, trailing smoke from its tail fin:
 /// at scale 1 it is 1.4 long.
 pub fn spawn_bomb(w: &mut World, at: Vec3, scale: f32) -> Entity {
-    let bomb = w.spawn((Transform::at(at.x, at.y, 0.0), Bomb));
+    // It gathers speed, yet strikes when a steady BOMB_SPEED would have it strike.
+    let falls = (at.y - BOMB_HIT_Y).max(0.1) / BOMB_SPEED;
+    let bomb = w.spawn((
+        Transform::at(at.x, at.y, 0.0),
+        Bomb { speed: BOMB_START, pull: 2.0 * (BOMB_SPEED - BOMB_START) / falls },
+    ));
     w.spawn((
         Parent(bomb),
         Transform::default(),
@@ -2741,8 +2946,9 @@ fn bombers(w: &mut World) {
     let wobble = Quat::from_rotation_z(0.06 * math::sin(clock(w) * 3.1));
     let frame = BOMB_ART.frame(0.06 * math::sin(clock(w) * 3.1));
     let mut falling = Vec::new();
-    for (e, (pose, _)) in w.query::<(&mut Transform, &Bomb)>().iter() {
-        pose.position.y -= BOMB_SPEED * dt;
+    for (e, (pose, bomb)) in w.query::<(&mut Transform, &mut Bomb)>().iter() {
+        bomb.speed += bomb.pull * dt;
+        pose.position.y -= bomb.speed * dt;
         // Turns what hangs on it: the light and the smoke at its tail.
         pose.rotation = wobble;
         falling.push(e);
@@ -2755,7 +2961,7 @@ fn bombers(w: &mut World) {
     let hit: Vec<Entity> = w
         .query::<(&Transform, &Bomb)>()
         .iter()
-        .filter(|(_, (pose, _))| pose.position.y <= PIVOT.y + 0.5)
+        .filter(|(_, (pose, _))| pose.position.y <= BOMB_HIT_Y)
         .map(|(e, _)| e)
         .collect();
     gone.extend(hit.iter().copied());
@@ -2873,37 +3079,54 @@ fn open_crate(w: &mut World, bonus: Bonus) {
     }
 }
 
-/// Clear everything in the air, missiles and drones too; Landed Troopers stay.
+/// Send out a ring that clears everything in the air as it passes.
 fn shockwave(w: &mut World) {
+    let born = w.tick();
+    w.spawn((
+        Transform {
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ..Transform::at(PIVOT.x, PIVOT.y, 0.5)
+        },
+        Mesh::ring(0.85, 1.0),
+        Material::hex("#ff6bd6").emissive(4.0, 0.8, 3.4),
+        Ring { born },
+    ));
+}
+
+/// Clear what the Shockwave's ring has reached, missiles and drones too;
+/// Landed Troopers stay.
+fn sweep(w: &mut World, radius: f32) {
     let tick = w.tick();
-    let mut cleared: Vec<(Entity, Option<Foe>, u32)> = Vec::new();
-    cleared.extend(w.query::<&Heli>().iter().map(|(e, h)| (e, Some(Foe::Heli), heli_points(h.armoured))));
-    cleared.extend(w.query::<&Bomber>().iter().map(|(e, _)| (e, Some(Foe::Bomber), 50)));
-    cleared.extend(w.query::<&Bomb>().iter().map(|(e, _)| (e, Some(Foe::Bomb), 40)));
-    cleared.extend(w.query::<&Missile>().iter().map(|(e, m)| (e, Some(m.foe), m.points)));
-    cleared.extend(w.query::<&Quad>().iter().map(|(e, _)| (e, Some(Foe::Quad), 25)));
-    cleared.extend(w.query::<&Crate>().iter().filter(|(_, c)| !c.landed).map(|(e, _)| (e, None, 0)));
+    let mut cleared: Vec<(Entity, Option<Foe>, u32, f32)> = Vec::new();
+    cleared.extend(w.query::<&Heli>().iter().map(|(e, h)| (e, Some(Foe::Heli), heli_points(h.armoured), 0.8)));
+    cleared.extend(w.query::<&Bomber>().iter().map(|(e, _)| (e, Some(Foe::Bomber), 50, 1.1)));
+    cleared.extend(w.query::<&Bomb>().iter().map(|(e, _)| (e, Some(Foe::Bomb), 40, 0.0)));
+    cleared.extend(w.query::<&Missile>().iter().map(|(e, m)| (e, Some(m.foe), m.points, 0.8)));
+    cleared.extend(w.query::<&Quad>().iter().map(|(e, _)| (e, Some(Foe::Quad), 25, 0.6)));
+    cleared.extend(w.query::<&Crate>().iter().filter(|(_, c)| !c.landed).map(|(e, _)| (e, None, 0, 0.0)));
     // A Trooper whose parachute was shot through counted already.
     cleared.extend(
         w.query::<&Trooper>()
             .iter()
             .filter(|(_, t)| !t.landed)
-            .map(|(e, t)| (e, (!t.falling).then_some(Foe::Trooper), 10)),
+            .map(|(e, t)| (e, (!t.falling).then_some(Foe::Trooper), 10, 0.0)),
     );
-    let vehicles: Vec<(Vec3, f32)> = w
-        .query::<(&Transform, &Heli)>()
-        .iter()
-        .map(|(_, (p, _))| (p.position, 0.8))
-        .chain(w.query::<(&Transform, &Bomber)>().iter().map(|(_, (p, _))| (p.position, 1.1)))
-        .chain(w.query::<(&Transform, &Missile)>().iter().map(|(_, (p, _))| (p.position, 0.8)))
-        .chain(w.query::<(&Transform, &Quad)>().iter().map(|(_, (p, _))| (p.position, 0.6)))
-        .collect();
-    for (at, scale) in vehicles {
-        explode(w, at, scale);
-    }
     // A Shockwave scores and counts its Kills but leaves the Spree alone.
-    for (e, foe, points) in cleared {
-        w.despawn(e);
+    for (e, foe, points, blast) in cleared {
+        let at = w.get::<Transform>(e).unwrap().position;
+        if (at - PIVOT).truncate().length() > radius {
+            continue;
+        }
+        if foe == Some(Foe::Heli) {
+            wreck(w, e);
+        } else {
+            w.despawn(e);
+        }
+        if blast > 0.0 {
+            explode(w, at, blast);
+        } else {
+            burst(w, at, [4.0, 0.8, 3.4], SMOKE, 8);
+        }
         let mut run = w.resource_mut::<Run>();
         if points > 0 {
             run.hit(tick, points);
@@ -2912,34 +3135,29 @@ fn shockwave(w: &mut World) {
             run.tally(foe);
         }
     }
-    w.spawn((
-        Transform {
-            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            ..Transform::at(PIVOT.x, PIVOT.y, 0.5)
-        },
-        Mesh::ring(0.85, 1.0),
-        Material::hex("#ff6bd6").emissive(4.0, 0.8, 3.4),
-        Ring { born: tick },
-    ));
 }
 
-/// Grow the Shockwave's ring past the screen, then remove it.
+/// Grow the Shockwave's ring past the screen, clearing the sky, then remove it.
 fn rings(w: &mut World) {
     let tick = w.tick();
     let mut gone = Vec::new();
+    let mut reached = None;
     for (e, (pose, ring)) in w.query::<(&mut Transform, &Ring)>().iter() {
         let t = (tick - ring.born) as f32 / ticks(SHOCK_S) as f32;
         pose.scale = Vec3::splat(1.0 + t * 24.0);
+        reached = Some(pose.scale.x.max(reached.unwrap_or(0.0)));
         if t >= 1.0 {
             gone.push(e);
         }
+    }
+    if let Some(radius) = reached {
+        sweep(w, radius);
     }
     for e in gone {
         w.despawn(e);
     }
 }
 
-/// Debris and smoke where something is shot down.
 const SMOKE: [f32; 3] = [0.06, 0.06, 0.055];
 
 /// The world behind the action, far to near: the sky's glow, stars, sun and
@@ -3183,7 +3401,7 @@ fn explode(w: &mut World, at: Vec3, scale: f32) {
 /// particle pipelines while the title shows, not at the first explosion
 /// (a stall of hundreds of milliseconds on a phone).
 fn warm_up(w: &mut World) {
-    let looks = [(true, ParticleLook::default()), (false, ParticleLook::default()), (false, puffs())];
+    let looks = [(true, ParticleLook::default()), (false, ParticleLook::default()), (false, puffs()), (true, puffs())];
     for (seed, (additive, look)) in (0..).zip(looks) {
         w.spawn((
             Transform::at(0.0, VIEW_HEIGHT / 2.0, 0.5),

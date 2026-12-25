@@ -83,6 +83,10 @@ const art = {
     const [w, h] = [readFileSync(resolve(out, 'heli.png')).readUInt32BE(16), readFileSync(resolve(out, 'heli.png')).readUInt32BE(20)];
     return svg(w, h, `<image href="${inline('art/textures/heli.png', 'image/png')}" width="${w}" height="${h}" style="filter: grayscale(1) brightness(0.62) contrast(1.35) sepia(0.35) hue-rotate(-38deg) saturate(2.2)"/>`);
   })(),
+  // A downed helicopter, charred, facing left: nose down 0°, 6° … 48°, three
+  // square cells a row.
+  'heli-wreck': svg(332 * 3, 332 * 3, range(9).map((i) => `
+    <image href="${inline('art/textures/heli.png', 'image/png')}" x="${332 * (i % 3) + 6}" y="${332 * Math.floor(i / 3) + 102}" width="320" height="127" style="filter: grayscale(0.75) brightness(0.8) contrast(1.15)" transform="rotate(${-6 * i} ${332 * (i % 3) + 166} ${332 * Math.floor(i / 3) + 166})"/>`).join('')),
   // A diving Shahed, facing left: nose down 23°, 47° and 70°, one a square cell.
   'shahed-dive': svg(336 * 3, 336, range(3).map((i) => `
     <image href="${inline('art/textures/shahed.png', 'image/png')}" x="${336 * i + 8}" y="89" width="320" height="158" transform="rotate(${-[23, 47, 70][i]} ${336 * i + 168} 168)"/>`).join('')),

@@ -2,7 +2,7 @@
 //! an average player lasts 2 to 4 minutes. After a tuning change, see every Run:
 //! `cargo test --test balance -- --nocapture` in `.shells/`.
 use exact_game::{InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
-use parashooter_logic::{Bomb, GROUND_Y, Heli, Missile, Options, PIVOT, Parashooter, Quad, Run, Trooper, darkness, fall_speed};
+use parashooter_logic::{Bomb, GROUND_Y, Heli, Jump, Missile, Options, PIVOT, Parashooter, Quad, Run, Trooper, darkness, fall_speed};
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
 /// A Run is stopped here: long enough to tell "too easy".
@@ -46,8 +46,8 @@ fn target(game: &Sim<Parashooter>) -> Option<(Vec3, Vec3)> {
     }
     let fall = fall_speed(world.resource::<Run>().wave);
     let mut seen: Vec<(f32, Vec3, Vec3)> = Vec::new();
-    for (_, (pose, _)) in world.query::<(&Transform, &Bomb)>().iter() {
-        seen.push((-20.0 + pose.position.y, pose.position, Vec3::new(0.0, -2.6, 0.0)));
+    for (_, (pose, bomb)) in world.query::<(&Transform, &Bomb)>().iter() {
+        seen.push((-20.0 + pose.position.y, pose.position, Vec3::NEG_Y * bomb.speed));
     }
     for (_, (pose, missile)) in world.query::<(&Transform, &Missile)>().iter() {
         let at = pose.position;
@@ -57,9 +57,10 @@ fn target(game: &Sim<Parashooter>) -> Option<(Vec3, Vec3)> {
             seen.push((50.0, at, Vec3::X * missile.velocity_x));
         }
     }
-    for (_, (pose, trooper)) in world.query::<(&Transform, &Trooper)>().iter() {
+    for (e, (pose, trooper)) in world.query::<(&Transform, &Trooper)>().iter() {
         if !trooper.landed && !trooper.falling && pose.position.y > 3.5 {
-            seen.push((pose.position.y, pose.position, Vec3::NEG_Y * fall));
+            let along = world.get::<Jump>(e).map_or(0.0, |jump| jump.velocity_x);
+            seen.push((pose.position.y, pose.position, Vec3::new(along, -fall, 0.0)));
         }
     }
     for (_, (pose, _)) in world.query::<(&Transform, &Quad)>().iter() {
