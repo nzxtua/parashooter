@@ -66,7 +66,7 @@ A semi-realistic painted world with a full day and night. One cycle lasts three 
 - **Scenery**: snowy peaks, a spruce forest, grass over soil, mist in the valley and volumetric clouds. Everything is lit by the time of day, and in the dark by your tracers, muzzle flashes and explosions.
 - **Parallax**: the layers shift against the **tilt of the phone**, deeper layers more.
 - **Machines**: a Ka-50 style helicopter with coaxial rotors and a twin-tail fighter with a flickering afterburner.
-- **Effects**: slim tracers with glowing trails, fireballs with smoke and falling debris, burning helicopters that nose down and crash, canopies that jerk open, torn canopies that flutter, and neon bloom.
+- **Effects**: slim tracers with glowing trails, fireballs with smoke and falling debris, burning helicopters that nose down and crash, canopies that jerk open and sink to the grass, torn canopies that flutter, and neon bloom.
 - **HUD**: Chakra Petch type, glass panels with neon edges, a rolling score, a pop on every Combo level, a live reload gauge, and a bar for each bonus that is running.
 - **Music**: a night pulse that gains a layer as Combo grows and loses them on a miss.
 

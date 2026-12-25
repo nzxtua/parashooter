@@ -99,6 +99,10 @@ const RETURN_S: f32 = 0.11;
 const FLASH_S: f32 = 0.06;
 /// The barrels are harmonised: their shots cross this far out along the aim.
 const CONVERGE: f32 = 12.0;
+/// The spring that swings the drawn gun onto its aim: its rate, and its damping,
+/// just under critical, so a wide swing overshoots a little.
+const SWING_RATE: f32 = 60.0;
+const SWING_DAMPING: f32 = 0.75;
 /// Each barrel's sprite, glow and flash, by name.
 const BARRELS: [[&str; 3]; 2] = [["barrel-0", "glow-0", "muzzle-0"], ["barrel-1", "glow-1", "muzzle-1"]];
 /// One day and night, and where a Run starts in it: before dawn.
@@ -149,6 +153,18 @@ const DENT_FLASH_S: f32 = 0.09;
 const KNOCK_Y: f32 = 0.22;
 /// A Trooper's centre when standing.
 const STAND: f32 = 0.425;
+
+/// How long one killed on the ground takes to go down, and lies before he fades.
+const TOPPLE_S: f32 = 0.42;
+const LIE_S: f32 = 1.6;
+const LIE_FADE_S: f32 = 0.5;
+/// How long a canopy takes to sink to the grass, and lies there before it fades.
+const SINK_S: f32 = 0.55;
+const SPREAD_S: f32 = 1.4;
+const SPREAD_FADE_S: f32 = 0.6;
+/// The canopy without its lines, in the texels of the parachute's art.
+const CANOPY: [u16; 4] = [0, 0, 640, 252];
+const CHUTE_U: f32 = 1.3 / 640.0;
 
 /// What leaves a helicopter keeps its speed and loses it to the air over this
 /// long. It is let go early by the distance that takes, to land in its lane.
@@ -363,6 +379,19 @@ pub struct Jump {
 pub struct Wreck {
     pub since: f32,
     pub velocity: Vec3,
+}
+/// Killed on the ground: a puppet going down on its back. It is no Trooper any more.
+#[derive(Default, Component)]
+pub struct Fallen {
+    pub since: f32,
+    /// Where his feet were.
+    pub x: f32,
+}
+/// A canopy let go of on landing, sinking to the grass beside who hung on it.
+#[derive(Default, Component)]
+pub struct Canopy {
+    pub since: f32,
+    pub from: Vec2,
 }
 /// A figure on the ground drawn as a puppet (a Landed Trooper, a Courier): the
 /// run cycle's phase, how far into a run it is (0 stands, 1 runs), which way
@@ -612,6 +641,9 @@ pub struct Run {
     crushed: bool,
     /// The gun's turn in radians, anticlockwise from straight up.
     turn: f32,
+    /// The turn it is drawn at, which springs after that one, and how fast it moves.
+    shown: f32,
+    swing: f32,
     /// The device's tilt from where the player held it at first, -1 to 1 a side,
     /// and its eased follower that the scenery shifts by.
     tilt: Vec2,
@@ -750,6 +782,8 @@ impl Game for Parashooter {
         w.register::<Trooper>();
         w.register::<Jump>();
         w.register::<Wreck>();
+        w.register::<Fallen>();
+        w.register::<Canopy>();
         w.register::<Limb>();
         w.register::<Figure>();
         w.register::<Cell>();
@@ -935,7 +969,9 @@ impl Game for Parashooter {
         poses(w);
         queue(w);
         storm(w);
+        fallen(w);
         gait(w);
+        canopies(w);
         bombers(w);
         fall(w);
         crates(w);
@@ -1350,7 +1386,16 @@ fn muzzle(w: &mut World) {
     // The turret's turn, anticlockwise from straight up, picks the frame;
     // a sprite always faces the camera, so the turn is drawn, not rotated.
     // Offsets are laid out in the drawn frame, then turned into the turret's.
-    let turn = w.resource::<Run>().turn;
+    let turn = {
+        let dt = w.dt();
+        let mut run = w.resource_mut::<Run>();
+        let pull = (run.turn - run.shown) * SWING_RATE - 2.0 * SWING_DAMPING * run.swing;
+        run.swing += pull * SWING_RATE * dt;
+        let step = run.swing * dt;
+        run.shown += step;
+        run.shown
+    };
+    w.require_mut::<Transform>("turret").rotation = Quat::from_rotation_z(turn);
     let (drawn, step, flip) = gun_frame(turn);
     let local = |v: Vec2| Quat::from_rotation_z(drawn - turn) * Vec3::new(v.x, v.y, 0.0);
     let combo = w.resource::<Run>().combo() as f32;
@@ -1416,7 +1461,6 @@ fn turret(w: &mut World, input: &Input) {
     let to = at - PIVOT;
     let aim = Vec3::new(to.x, to.y.max(to.x.abs() * 0.15), 0.0).normalize_or(Vec3::Y);
     let turn = math::atan2(-aim.x, aim.y);
-    w.require_mut::<Transform>("turret").rotation = Quat::from_rotation_z(turn);
     w.resource_mut::<Run>().turn = turn;
 
     let on_ground = |side: f32| at.x * side > 0.0 && at.y < LOW_Y;
@@ -1468,8 +1512,8 @@ fn turret(w: &mut World, input: &Input) {
     if gain > 0.0 {
         let _ = w.play("shot").ui().gain(gain).pitch([1.0, 0.93][barrel]).pan(barrel_x(barrel, false).signum() * 0.2).start();
     }
-    // The round leaves the firing barrel's muzzle, as drawn, toward where
-    // the barrels' lines cross.
+    // The round leaves the firing barrel's muzzle, where the gun's swing will
+    // bring it, toward where the barrels' lines cross.
     let (drawn, _, flip) = gun_frame(turn);
     let muzzle = PIVOT + Quat::from_rotation_z(drawn) * Vec3::new(barrel_x(barrel, flip), MUZZLE, 0.0);
     let aim = (PIVOT + aim * CONVERGE - muzzle).normalize_or(aim);
@@ -1723,7 +1767,7 @@ fn wound(w: &mut World, stormer: Entity, at: Vec3) {
     let dead = trooper.wounds >= STORMER_HITS;
     drop(trooper);
     if dead {
-        w.despawn(stormer);
+        slay(w, stormer, 0.0);
         w.resource_mut::<Run>().off_the_ground(at.x);
         // Less than in the air, or letting a side fill would be the way to score.
         down(w, Foe::Trooper, at, 5);
@@ -1848,15 +1892,129 @@ fn spawn_chute(w: &mut World, under: Entity, y: f32) {
     ));
 }
 
-fn drop_chute(w: &mut World, trooper: Entity) {
-    let chutes: Vec<Entity> = w
-        .query::<(&Parent, &Chute)>()
+/// Let go of the canopy, which sinks to the grass on its own.
+fn drop_chute(w: &mut World, under: Entity) {
+    let since = clock(w);
+    let at = w.get::<Transform>(under).unwrap().position;
+    let chutes: Vec<(Entity, f32, bool)> = w
+        .query::<(&Parent, &Transform, &Chute)>()
         .iter()
-        .filter(|(_, (parent, _))| parent.0 == trooper)
-        .map(|(e, _)| e)
+        .filter(|(_, (parent, _, _))| parent.0 == under)
+        .map(|(e, (_, pose, chute))| (e, pose.position.y, chute.torn.is_some()))
         .collect();
-    for chute in chutes {
+    let size = [CANOPY[2], CANOPY[3]].map(|n| f32::from(n) * CHUTE_U);
+    for (chute, y, torn) in chutes {
         w.despawn(chute);
+        let (canopy, rim) = if torn { ("chute-torn.tex", "chute-rim-torn.tex") } else { ("chute.tex", "chute-rim.tex") };
+        // The canopy is the top of the parachute's picture.
+        let from = Vec2::new(at.x, at.y + y + (1.15 - size[1]) / 2.0);
+        let canopy = w.spawn((
+            Transform::at(from.x, from.y, -0.1),
+            Sprite { frame: CANOPY, ..Sprite::new(canopy, size) },
+            Canopy { since, from },
+            Daylit { strength: 0.6, haze: 0.0 },
+        ));
+        w.spawn((
+            Parent(canopy),
+            Transform::at(0.0, 0.0, 0.02),
+            Sprite { frame: CANOPY, color: Color(RIM), ..Sprite::new(rim, size) },
+            Rim,
+        ));
+    }
+}
+
+/// Sink each loose canopy to the grass, away from the Turret, its rim going out;
+/// it settles in a heap and fades.
+fn canopies(w: &mut World) {
+    let now = clock(w);
+    let mut rims = std::collections::BTreeMap::new();
+    let mut gone = Vec::new();
+    for (e, (pose, sprite, canopy)) in w.query::<(&mut Transform, &mut Sprite, &Canopy)>().iter() {
+        let age = now - canopy.since;
+        let u = (age / SINK_S).min(1.0);
+        let slump = math::lerp(1.0, 0.65, u) + 0.12 * u * math::exp(-age * 3.0) * math::sin(age * 15.0);
+        pose.scale = Vec3::new(1.0 - 0.22 * u, slump, 1.0);
+        let lying = GROUND_Y - 0.1 + sprite.size[1] * slump / 2.0;
+        pose.position.x = canopy.from.x + canopy.from.x.signum() * 0.7 * (1.0 - (1.0 - u) * (1.0 - u));
+        pose.position.y = math::lerp(canopy.from.y, lying, u * u);
+        let left = 1.0 - ((age - SPREAD_S) / SPREAD_FADE_S).clamp(0.0, 1.0);
+        sprite.color.0[3] = left;
+        rims.insert(e, 1.0 - u);
+        if left <= 0.0 {
+            gone.push(e);
+        }
+    }
+    for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Rim)>().iter() {
+        if let Some(glow) = rims.get(&parent.0) {
+            sprite.color = Color(RIM.map(|c| c * glow));
+        }
+    }
+    for e in gone {
+        w.despawn(e);
+    }
+}
+
+/// Dust kicked up where something lands.
+fn dust(w: &mut World, x: f32, count: u32) {
+    let seed = w.tick();
+    throw(
+        w,
+        Vec3::new(x, GROUND_Y + 0.08, 0.2),
+        Emitter {
+            shape: Shape::Sphere(0.12),
+            spread: 1.4,
+            speed: 0.9,
+            drag: 2.5,
+            gravity: Vec3::new(0.0, 0.2, 0.0),
+            size: [0.18, 0.6],
+            color: [[0.36, 0.31, 0.22, 0.55], [0.4, 0.36, 0.28, 0.0]],
+            additive: false,
+            bound: [-2.0, -1.0, -1.0, 2.0, 2.0, 1.0],
+            ..Emitter::sparks().rate(0.0).lifetime(0.7).seed(seed).burst(count)
+        },
+        puffs(),
+    );
+}
+
+/// One on the ground is killed: his puppet goes down, `ahead` seconds into it.
+fn slay(w: &mut World, trooper: Entity, ahead: f32) {
+    let since = clock(w) - ahead;
+    let x = w.get::<Transform>(trooper).unwrap().position.x;
+    w.remove::<Trooper>(trooper);
+    w.insert(trooper, Fallen { since, x });
+}
+
+/// How far over a killed one is, 0 on his feet to 1 on his back, with a small bounce.
+fn toppled(age: f32) -> f32 {
+    let t = age / TOPPLE_S;
+    if t < 1.0 { t * t } else { 1.0 - 0.09 * math::sin(((t - 1.0) * 1.8).min(1.0) * std::f32::consts::PI) }
+}
+/// On his back, his body's turn.
+const LYING: f32 = 1.5;
+
+/// Turn those killed on the ground about their feet, and clear them away.
+fn fallen(w: &mut World) {
+    let now = clock(w);
+    let mut left = std::collections::BTreeMap::new();
+    for (e, (pose, gait, body)) in w.query::<(&mut Transform, &Gait, &Fallen)>().iter() {
+        let age = now - body.since;
+        let turn = LYING * toppled(age);
+        let (s, c) = (math::sin(turn), math::cos(turn));
+        // His back, not his spine, lies on the grass.
+        pose.position = Vec3::new(body.x - gait.facing * STAND * s, GROUND_Y + STAND * c + 0.09 * s, -0.05);
+        pose.rotation = Quat::from_rotation_z(gait.facing * turn);
+        pose.scale = Vec3::ONE;
+        left.insert(e, 1.0 - ((age - LIE_S) / LIE_FADE_S).clamp(0.0, 1.0));
+    }
+    for (_, (limb, sprite)) in w.query::<(&Limb, &mut Sprite)>().iter() {
+        if let Some(&left) = left.get(&limb.body) {
+            sprite.color.0[3] = left;
+        }
+    }
+    for (e, left) in left {
+        if left <= 0.0 {
+            w.despawn(e);
+        }
     }
 }
 
@@ -2409,6 +2567,7 @@ fn troopers(w: &mut World) {
     for (trooper, x) in landed {
         drop_chute(w, trooper);
         rig(w, trooper);
+        dust(w, x, 6);
         let mut run = w.resource_mut::<Run>();
         if x < 0.0 {
             run.left += 1;
@@ -2417,14 +2576,18 @@ fn troopers(w: &mut World) {
         }
     }
     for (trooper, x) in crashed {
-        w.despawn(trooper);
+        drop_chute(w, trooper);
+        rig(w, trooper);
+        // He hits the ground too fast to topple: he is most of the way down.
+        slay(w, trooper, 0.8 * TOPPLE_S);
+        dust(w, x, 12);
         let below = w
             .query::<(&Transform, &Trooper)>()
             .iter()
             .find(|(_, (pose, t))| t.landed && (pose.position.x - x).abs() < CRUSH_X)
             .map(|(e, (pose, _))| (e, pose.position.x));
         if let Some((victim, at)) = below {
-            w.despawn(victim);
+            slay(w, victim, 0.0);
             burst(w, Vec3::new(at, GROUND_Y + STAND, 0.0), [4.0, 2.0, 0.6], SMOKE, 20);
             let mut run = w.resource_mut::<Run>();
             run.off_the_ground(at);
@@ -2612,6 +2775,20 @@ struct Stance {
     rifle: f32,
 }
 
+impl Stance {
+    /// This far gone from it to a body's sprawl: arched, knees up, rifle loose.
+    fn limp(self, over: f32) -> Self {
+        let m = |a: f32, b: f32| math::lerp(a, b, over);
+        Stance {
+            lean: m(self.lean, -0.08),
+            bob: m(self.bob, 0.0),
+            thigh: [m(self.thigh[0], 0.55), m(self.thigh[1], 0.1)],
+            knee: [m(self.knee[0], -0.95), m(self.knee[1], -0.15)],
+            rifle: m(self.rifle, 0.75),
+        }
+    }
+}
+
 fn stance(gait: f32, running: f32, t: f32) -> Stance {
     use std::f32::consts::PI;
     let knee = |p: f32| -(0.25 + 1.35 * math::powf(math::cos(p).max(0.0), 1.4));
@@ -2666,6 +2843,11 @@ fn gait(w: &mut World) {
     let t = clock(w);
     let mut stances = std::collections::BTreeMap::new();
     for (e, (pose, g)) in w.query::<(&Transform, &mut Gait)>().iter() {
+        if let Some(body) = w.get::<Fallen>(e) {
+            let over = toppled(t - body.since);
+            stances.insert(e, (stance(g.cycle, g.running, t + g.phase).limp(over), g.facing, LYING * over));
+            continue;
+        }
         let dx = pose.position.x - g.last_x;
         g.last_x = pose.position.x;
         let moving = dx.abs() > 1e-5;
@@ -2679,11 +2861,11 @@ fn gait(w: &mut World) {
         }
         let goal = if moving { 1.0 } else { 0.0 };
         g.running += (goal - g.running).clamp(-dt * 6.0, dt * 6.0);
-        stances.insert(e, (stance(g.cycle, g.running, t + g.phase), g.facing));
+        stances.insert(e, (stance(g.cycle, g.running, t + g.phase), g.facing, 0.0));
     }
     let hip = HIP_PX * RIG_U - STAND;
     for (_, (limb, pose, sprite)) in w.query::<(&Limb, &mut Transform, &mut Sprite)>().iter() {
-        let Some(&(s, f)) = stances.get(&limb.body) else {
+        let Some(&(s, f, over)) = stances.get(&limb.body) else {
             continue;
         };
         let i = if limb.near { 0 } else { 1 };
@@ -2711,7 +2893,7 @@ fn gait(w: &mut World) {
         pose.position = Vec3::new(f * at[0], at[1], limb.z);
         pose.rotation = Quat::from_rotation_z(f * angle);
         sprite.flip = [f < 0.0, false];
-        sprite.frame = rig_frame(rig_part(limb.part).1, whole);
+        sprite.frame = rig_frame(rig_part(limb.part).1, whole + over);
     }
 }
 
@@ -3037,6 +3219,7 @@ fn crates(w: &mut World) {
     }
     for (e, x) in landed {
         drop_chute(w, e);
+        dust(w, x, 9);
         let courier = w.spawn((
             Transform::at(x.signum() * DOOR_X, GROUND_Y + STAND, 0.15),
             Courier { cargo: Some(e), carrying: false },

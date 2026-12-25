@@ -1,5 +1,6 @@
 use exact_game::{Environment, InputEvent, PointerPhase, Sim, Sprite, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
+    Canopy, Fallen,
     ARMOUR_HITS, Cause,
     BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, PIVOT, Parashooter, Quad, Rotor, Run, Shot, Wreck, spawn_quad, spawn_trooper};
 
@@ -849,4 +850,34 @@ fn a_shockwave_reaches_the_near_before_the_far() {
     assert!(!gone(&game, far));
     game.run(600.0);
     assert!(gone(&game, far));
+}
+
+#[test]
+fn the_gun_swings_onto_a_new_aim_but_fires_at_it_at_once() {
+    let mut game = start();
+    // 45 degrees right of straight up.
+    finger(&mut game, PointerPhase::Down, 360.0, 526.0);
+    game.run(1000.0 / 60.0);
+    let turn = |game: &Sim<Parashooter>| {
+        let (axis, angle) = game.world().require::<Transform>("turret").rotation.to_axis_angle();
+        (axis.z * angle).to_degrees().abs()
+    };
+    assert!(turn(&game) < 35.0, "still on its way: {}", turn(&game));
+    let flight = game.world().query::<&Shot>().iter().map(|(_, s)| s.velocity).next().expect("it has fired");
+    assert!((flight.x / flight.y - 1.0).abs() < 0.15, "{flight}");
+    game.run(150.0);
+    assert!((turn(&game) - 45.0).abs() < 1.5, "{}", turn(&game));
+}
+
+#[test]
+fn a_crushed_troopers_body_and_the_canopies_are_cleared_away() {
+    let mut game = start();
+    spawn_trooper(game.world_mut(), Vec3::new(2.6, GROUND_Y + 0.43, 0.0));
+    let faller = spawn_trooper(game.world_mut(), Vec3::new(2.6, GROUND_Y + 0.43, 0.0));
+    game.world_mut().get_mut::<Trooper>(faller).unwrap().falling = true;
+    game.run(300.0);
+    let left = |game: &Sim<Parashooter>| (game.world().count::<Fallen>(|_| true), game.world().count::<Canopy>(|_| true));
+    assert_eq!(left(&game), (2, 2));
+    game.run(2500.0);
+    assert_eq!(left(&game), (0, 0));
 }
