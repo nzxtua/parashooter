@@ -62,8 +62,8 @@ A semi-realistic painted world with a full day and night. One cycle lasts three 
   <img src="docs/screenshots/game-over.png" width="30%" alt="The end of a Run: what brought the turret down, the score and the kills">
 </p>
 
-- **Sky**: zenith and horizon colours blend between night, dawn, day and dusk. The sun and moon cross on arcs, and the stars fade in and out.
-- **Scenery**: snowy peaks, a spruce forest, grass over soil and volumetric clouds. Everything is lit by the time of day.
+- **Sky**: zenith and horizon colours blend between night, dawn, day and dusk. The sun and moon cross on arcs, the horizon burns where the sun rises and sets, and the stars fade in and out.
+- **Scenery**: snowy peaks, a spruce forest, grass over soil, mist in the valley and volumetric clouds. Everything is lit by the time of day, and in the dark by your tracers, muzzle flashes and explosions.
 - **Parallax**: the layers shift against the **tilt of the phone**, deeper layers more.
 - **Machines**: a Ka-50 style helicopter with coaxial rotors and a twin-tail fighter with a flickering afterburner.
 - **Effects**: slim tracers with glowing trails, fireballs with smoke and falling debris, burning helicopters that nose down and crash, canopies that jerk open, torn canopies that flutter, and neon bloom.
@@ -103,7 +103,7 @@ bun exact.mjs agent web "tap play" "clock +3000" "tap world down" "clock +1100" 
 | `art/source/` | The painted sprites, on flat magenta |
 | `art/textures/` | The baked game textures |
 | `tools/cutout.mjs` | Cuts the sprites out of their magenta, builds the gun's frames, the ground and the moon |
-| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate, gauge, score glyphs, the explosion and smoke flipbooks, the armoured helicopter, the falling wreck and the Shahed's dive |
+| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate, gauge, score glyphs, two of the clouds, the mist, the explosion and smoke flipbooks, the armoured helicopter, the falling wreck and the Shahed's dive |
 | `tools/sounds` | Synthesizes the effects and the four layers of the music |
 | `docs/parashooter-design.md` | The design and the decisions behind it |
 

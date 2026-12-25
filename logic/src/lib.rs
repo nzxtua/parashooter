@@ -201,6 +201,8 @@ const DAY: [Daylight; 9] = [
 /// The sun is up between these phases; the moon the rest of the day.
 const SUNRISE: f32 = 0.18;
 const SUNSET: f32 = 0.76;
+/// How far either side of them the sky glows about the sun.
+const GLOW_SPAN: f32 = 0.08;
 /// Every this many Waves, a fighter crosses with a bomb for the Turret.
 pub const BOMBER_EVERY: u32 = 3;
 /// Into the Wave: the warning light, then the bomber.
@@ -291,6 +293,9 @@ const COVER_FROM_S: f32 = 60.0;
 /// How far a tracer and a full-size fireball light the sky.
 const SHOT_LIGHT: f32 = 2.4;
 const FIRE_LIGHT: f32 = 3.0;
+/// What a flash throws on the scenery: its colour, and how much of it still shows by day.
+const FLASH_GLOW: [f32; 3] = [1.0, 0.55, 0.2];
+const FLASH_BY_DAY: f32 = 0.25;
 /// A score popup's life, its glyphs' size, and their cell in digits.tex.
 const POPUP_S: f32 = 0.8;
 const GLYPH: [f32; 2] = [0.28, 0.38];
@@ -668,6 +673,10 @@ impl Game for Parashooter {
         "forest.tex",
         "ground.tex",
         "cloud.tex",
+        "cloud-bank.tex",
+        "cloud-heap.tex",
+        "mist.tex",
+        "halo.tex",
         "heli.tex",
         "rotor.tex",
         "trooper-swing.tex",
@@ -938,6 +947,7 @@ impl Game for Parashooter {
         muzzle(w);
         fireballs(w);
         cover(w);
+        glints(w);
         dents(w);
         popups(w);
         danger(w);
@@ -1274,6 +1284,15 @@ fn daylight(w: &mut World) {
     // Low, the sun reddens; high, it whitens. Either way it blooms.
     let high = math::sin(std::f32::consts::PI * sun.clamp(0.0, 1.0));
     w.require_mut::<Sprite>("sun").color = Color(mix([3.4, 1.4, 0.5, 1.0], [2.6, 2.4, 2.0, 1.0], high));
+    // The sky burns about the sun as it rises and sets, a little before and after too.
+    let off = (phase - SUNRISE).abs().min((phase - SUNSET).abs());
+    let low = (1.0 - off / GLOW_SPAN).max(0.0);
+    let mut glow = arc(sun.clamp(0.0, 1.0), sway);
+    glow.z = -9.7;
+    w.require_mut::<Transform>("sun-glow").position = glow;
+    w.require_mut::<Sprite>("sun-glow").color = Color([1.35, 0.46, 0.2, 0.7 * low * low * (3.0 - 2.0 * low)]);
+    // The mist is thick at night and burns off toward noon.
+    w.require_mut::<Sprite>("mist").color.0[3] = math::lerp(0.75, 0.3, high);
     for (_, (sprite, lit)) in w.query::<(&mut Sprite, &Daylit)>().iter() {
         let shade = mix(mix([1.0; 3], light, lit.strength), horizon, lit.haze);
         sprite.color = Color([shade[0], shade[1], shade[2], sprite.color.0[3]]);
@@ -3176,6 +3195,7 @@ fn scenery(w: &mut World) {
         ),
     );
     w.spawn_named("sun", (Transform::at(0.0, -10.0, -9.5), Sprite::new("sun.tex", [3.4, 3.4])));
+    w.spawn_named("sun-glow", (Transform::at(0.0, -10.0, -9.7), Sprite::new("halo.tex", [20.0, 9.0])));
     // Lit past 1.0, the moon blooms into its own halo.
     w.spawn_named(
         "moon",
@@ -3190,8 +3210,9 @@ fn scenery(w: &mut World) {
     // Name, texture, size, place, light (strength, haze) and parallax depth.
     // The ground's grass tips stand 0.3 over GROUND_Y; the mount's plate top
     // sits under the gun's hub.
-    let layers: [(&str, &str, [f32; 2], [f32; 3], [f32; 2], f32); 4] = [
+    let layers: [(&str, &str, [f32; 2], [f32; 3], [f32; 2], f32); 5] = [
         ("mountains", "mountains.tex", [12.0, 2.69], [0.0, GROUND_Y + 2.55, -8.0], [1.0, 0.25], 0.35),
+        ("mist", "mist.tex", [14.0, 2.6], [0.0, GROUND_Y + 3.2, -7.0], [1.0, 0.75], 0.45),
         ("forest", "forest.tex", [12.0, 2.96], [0.0, GROUND_Y + 1.58, -6.0], [1.0, 0.05], 0.6),
         ("ground", "ground.tex", [12.0, 2.33], [0.0, GROUND_Y - 0.87, -1.0], [1.0, 0.0], 0.0),
         ("mount", "mount.tex", [2.15, 1.2], [0.0, GROUND_Y + 0.5, -0.5], [0.85, 0.0], 0.0),
@@ -3207,14 +3228,23 @@ fn scenery(w: &mut World) {
             ),
         );
     }
-    for (i, (x, y, speed)) in [(-2.5, 12.5, 0.12), (2.8, 9.2, -0.08), (0.5, 15.2, 0.05)]
-        .into_iter()
-        .enumerate()
-    {
-        let scale = 1.0 - i as f32 * 0.15;
+    // What a flash throws on the grass: `glints` places and lights it.
+    w.spawn_named(
+        "ground-flash",
+        (
+            Transform::at(0.0, GROUND_Y, -0.9),
+            Sprite { color: Color([0.0; 4]), ..Sprite::new("halo.tex", [6.0, 1.5]) },
+        ),
+    );
+    let clouds = [
+        ("cloud.tex", [4.0, 1.62], -2.5, 12.5, 0.12),
+        ("cloud-bank.tex", [4.6, 1.18], 2.8, 9.2, -0.08),
+        ("cloud-heap.tex", [2.1, 1.15], 0.5, 15.2, 0.05),
+    ];
+    for (i, (texture, size, x, y, speed)) in clouds.into_iter().enumerate() {
         w.spawn((
             Transform::at(x, y, -4.0 - i as f32 * 0.5),
-            Sprite::new("cloud.tex", [4.0 * scale, 1.62 * scale]),
+            Sprite::new(texture, size),
             Cloud { speed },
             Daylit { strength: 1.0, haze: 0.15 },
         ));
@@ -3266,6 +3296,7 @@ fn motion(w: &mut World) {
         pose.position.x = layer.home.x - sway.x * layer.depth;
         pose.position.y = layer.home.y - sway.y * layer.depth * 0.5;
     }
+    w.require_mut::<Transform>("mist").position.x += 0.7 * math::sin(t * 0.07);
     for (_, (pose, cloud)) in w.query::<(&mut Transform, &Cloud)>().iter() {
         pose.position.x += cloud.speed * dt - (sway.x - before.x) * CLOUD_DEPTH;
         pose.position.y -= (sway.y - before.y) * CLOUD_DEPTH * 0.5;
@@ -3472,6 +3503,58 @@ fn cover(w: &mut World) {
         for (c, warm) in sprite.color.0.iter_mut().zip(warm) {
             *c = *c * dark + warm;
         }
+    }
+}
+
+/// Tracers and blasts light the clouds they pass, blasts light the grass under
+/// them, and the gun's flash lights the gun and the ground about it. It shows
+/// most in the dark.
+fn glints(w: &mut World) {
+    let tick = w.tick();
+    let light = day_at(tick).2;
+    let dark = math::lerp(1.0, FLASH_BY_DAY, ((light[1] - NIGHT[1]) / (1.0 - NIGHT[1])).clamp(0.0, 1.0));
+    let blasts: Vec<(Vec3, f32, f32)> = w
+        .query::<(&Transform, &Fireball)>()
+        .iter()
+        .map(|(_, (p, ball))| (p.position, ball.size, 1.0 - ((tick - ball.born) as f32 / ticks(FIREBALL_S) as f32).min(1.0)))
+        .collect();
+    // Where each light is, how far it reaches and how bright it is.
+    let mut lights: Vec<(Vec3, f32, f32)> = blasts.iter().map(|&(at, size, left)| (at, FIRE_LIGHT * size * 0.5, 1.1 * left)).collect();
+    lights.extend(w.query::<(&Transform, &Shot)>().iter().map(|(_, (p, _))| (p.position, SHOT_LIGHT * 0.7, 0.3)));
+    for (_, (pose, sprite, _)) in w.query::<(&Transform, &mut Sprite, &Cloud)>().iter() {
+        let half = sprite.size[0] * 0.35;
+        let lit: f32 = lights
+            .iter()
+            .map(|&(at, reach, bright)| {
+                let d = at - pose.position;
+                let near = (1.0 - Vec2::new((d.x.abs() - half).max(0.0), d.y).length() / reach).max(0.0);
+                bright * near * near
+            })
+            .sum();
+        glint(sprite, lit.min(1.0) * dark);
+    }
+    let flash = if w.resource::<Run>().down.is_some() {
+        0.0
+    } else {
+        (0..BARRELS.len()).filter_map(|i| since_fired(w, i)).map(|t| (1.0 - t / FLASH_S).max(0.0)).fold(0.0, f32::max)
+    };
+    for name in ["gun", BARRELS[0][0], BARRELS[1][0], "mount"] {
+        glint(&mut w.require_mut::<Sprite>(name), 0.35 * flash * dark);
+    }
+    // One pool of light on the grass: the brightest there is.
+    let (x, bright) = blasts
+        .iter()
+        .map(|&(at, size, left)| (at.x, 0.8 * left * (1.0 - (at.y - GROUND_Y) / (2.0 * size)).clamp(0.0, 1.0)))
+        .fold((0.0, 0.3 * flash), |a, b| if b.1 > a.1 { b } else { a });
+    w.require_mut::<Transform>("ground-flash").position.x = x;
+    let [r, g, b] = FLASH_GLOW;
+    w.require_mut::<Sprite>("ground-flash").color = Color([1.6 * r, 1.6 * g, 1.6 * b, bright * dark]);
+}
+
+/// Add a flash's light to a sprite whose colour `daylight` has set.
+fn glint(sprite: &mut Sprite, bright: f32) {
+    for (c, glow) in sprite.color.0.iter_mut().zip(FLASH_GLOW) {
+        *c += glow * bright;
     }
 }
 

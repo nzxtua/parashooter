@@ -105,20 +105,13 @@ const art = {
       return `${glow}<circle cx="${f1(x)}" cy="${f1(y)}" r="${r.toFixed(2)}" fill="#fff" opacity="${o.toFixed(2)}"/>`;
     }).join('');
   })()),
-  // A lens-flared sun: a hot core, a wide horizontal streak, four short rays.
-  'sun': svg(320, 320, `
-    <defs>
-      <radialGradient id="corona"><stop offset="0" stop-color="#fff"/><stop offset="0.1" stop-color="#fff"/>
-        <stop offset="0.16" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.45" stop-color="#fff" stop-opacity="0.1"/>
-        <stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-      <radialGradient id="streak"><stop offset="0" stop-color="#fff" stop-opacity="0.9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-    </defs>
-    <circle cx="160" cy="160" r="160" fill="url(#corona)"/>
-    <ellipse cx="160" cy="160" rx="158" ry="3.5" fill="url(#streak)"/>
-    <ellipse cx="160" cy="160" rx="2.5" ry="46" fill="url(#streak)"/>
-    <ellipse cx="160" cy="160" rx="2" ry="34" fill="url(#streak)" transform="rotate(45 160 160)"/>
-    <ellipse cx="160" cy="160" rx="2" ry="34" fill="url(#streak)" transform="rotate(-45 160 160)"/>
-    <circle cx="160" cy="160" r="15" fill="#fff"/>`),
+  // Two more clouds, pieced from the painted one: a long bank and a small heap.
+  // Its foot is at 0.88 of its height; the pieces share that line.
+  ...Object.fromEntries(Object.entries({
+    'cloud-bank': [860, 220, [[20, 0.62, 0.5, 1], [420, 0.66, 0.58, -1], [190, 0.78, 0.74, 1]]],
+    'cloud-heap': [400, 220, [[12, 0.42, 0.5, -1], [110, 0.42, 0.62, 1], [40, 0.46, 0.76, -1]]],
+  }).map(([name, [w, h, pieces]]) => [name, svg(w, h, pieces.map(([x, sx, sy, flip]) => `
+    <image href="${inline('art/textures/cloud.png', 'image/png')}" width="640" height="260" transform="translate(${flip < 0 ? x + 640 * sx : x} ${f1(h - 30 - 230 * sy)}) scale(${sx * flip} ${sy})"/>`).join(''))])),
   // One rotor's blur disc and blade; the game squeezes it to spin.
   'rotor': svg(700, 40, `
     <defs><linearGradient id="blade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8d86"/><stop offset="0.45" stop-color="#3a3c37"/><stop offset="1" stop-color="#151613"/></linearGradient></defs>
@@ -233,5 +226,53 @@ for (const name of drawn) {
   }, flipbooks[name]);
   writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
 }
+// Soft white light and vapour, tinted by the game. The game lights them past 1.0,
+// which would show an 8-bit ramp's steps, so each pixel is dithered.
+const veils = {
+  // The sun: a small disc in a glare that falls away without an edge, a wide
+  // horizontal streak and four short rays.
+  'sun': [320, 320, (x, y) => {
+    const r = Math.hypot(x, y);
+    const ray = (along, across, reach) => 0.7 * Math.exp(-((across / 0.009) ** 2)) * Math.max(0, 1 - Math.abs(along) / reach) ** 2;
+    const [p, q] = [(x + y) * Math.SQRT1_2, (x - y) * Math.SQRT1_2];
+    const glare = step(0.125, 0.09, r) + 0.5 * Math.exp(-r * 11) + 0.3 * Math.exp(-r * 4.5);
+    return glare * step(1, 0.35, r) + ray(x, y, 0.95) + ray(y, x, 0.3) + ray(p, q, 0.22) + ray(q, p, 0.22);
+  }],
+  // A round glow with no core: the sky about a low sun, light thrown on the grass.
+  'halo': [128, 128, (x, y) => Math.exp(-5 * (x * x + y * y)) * step(1, 0.4, Math.hypot(x, y))],
+  // Mist lying in the valley: drawn-out wisps, clear along its top and foot.
+  'mist': [1024, 160, (x, y) => 0.8 * step(-0.95, 0.3, y) * step(0.95, 0.1, y) * (0.35 + 0.65 * step(0.2, 0.85, wisps(x * 4 + 9, y * 1.6 + 5)))],
+};
+const veiled = Object.keys(veils).filter(n => !only.length || only.includes(n));
+for (const name of veiled) {
+  const [w, h, alpha] = veils[name];
+  const url = await page.evaluate(({ w, h, alpha }) => {
+    const hash = (x, y) => {
+      let k = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
+      k = Math.imul(k ^ (k >>> 13), 1274126177);
+      return ((k ^ (k >>> 16)) >>> 0) / 4294967296;
+    };
+    const mix = (a, b, t) => a + (b - a) * t;
+    const step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const noise = (x, y) => {
+      const [i, j] = [Math.floor(x), Math.floor(y)];
+      const [u, v] = [x - i, y - j].map(t => t * t * (3 - 2 * t));
+      return mix(mix(hash(i, j), hash(i + 1, j), u), mix(hash(i, j + 1), hash(i + 1, j + 1), u), v);
+    };
+    const wisps = (x, y) => [0, 1, 2, 3].reduce((sum, o) => sum + noise(x * 2 ** o + o * 17, y * 2 ** o + o * 31) * 0.53 / 2 ** o, 0);
+    const at = eval(`(${alpha})`);
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d'), im = g.createImageData(w, h);
+    for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+      const a = Math.min(1, at((px + 0.5) / w * 2 - 1, (py + 0.5) / h * 2 - 1));
+      im.data.set([255, 255, 255, a <= 0.001 ? 0 : a * 255 + hash(px + 7, py + 3) - 0.5], (py * w + px) * 4);
+    }
+    g.putImageData(im, 0, 0);
+    return c.toDataURL('image/png');
+  }, { w, h, alpha: String(alpha) });
+  writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
+}
 await browser.close();
-console.log(`${names.length + drawn.length} textures in ${out}`);
+console.log(`${names.length + drawn.length + veiled.length} textures in ${out}`);
