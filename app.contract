@@ -55,6 +55,8 @@ shape Hud
   over: bool
   spree: number
   spreeId: number
+  // A bonus's gauge shows in the soil.
+  bonus: bool
 
 // The nth of a list of numbers, 0 past its end.
 fn count(xs: number[], i: number): number = match xs.at(i) { case some(n) => n, case none => 0 }
@@ -117,7 +119,7 @@ component Parashooter
   resource page = exactPage() as shape Page
   resource time = exactTime() as shape Time
   derive seed = daily ? day : time.seed + run
-  derive crushHint = playing and not paused and not settings and not hud.down and not hud.over and knowsFire and not knowsCrush and not crushHinted and hud.storm == 0 and hud.combo <= 1 and hud.left + hud.right > 0
+  derive crushHint = playing and not paused and not settings and not hud.down and not hud.over and knowsFire and not knowsCrush and not crushHinted and hud.storm == 0 and not hud.bonus and hud.combo <= 1 and hud.left + hud.right > 0
   derive bestToday = dailyDay == day ? dailyBest : 0
   derive causeText = match hud.cause { case "bomb" => "BOMBED", case "shahed" => "SHAHED STRIKE", else => "OVERRUN" }
   derive lite = graphics == "lite" or (graphics == "" and viewport.gpuTier == "low")
@@ -311,8 +313,10 @@ component Parashooter
             row position="absolute" left=0 right=0 bottom="27%" justify-content="center" pointer-events="none"
               text "HOLD TO FIRE · SLIDE TO AIM" testId="hint-fire" animation="blink 900ms ease-in-out infinite alternate" font-size=13 font-weight=700 letter-spacing=3 color="#ffd7a8" padding="6px 12px" border-radius=4 background-color="#05101cc0"
           else if crushHint
-            column position="absolute" left=0 right=0 bottom="27%" align-items="center" pointer-events="none"
-              text "TEAR A CHUTE: DROP HIM ON THE LANDED" testId="hint-crush" animation="rise 400ms ease-out" font-size=11 font-weight=700 letter-spacing=2 white-space="nowrap" color="#ffd7a8" padding="6px 12px" border-radius=4 background-color="#05101cc0"
+            // In the soil, left of the ammo: over the field it would hide what it is about.
+            column position="absolute" left=16 bottom=12 gap=2 padding="6px 10px" border-radius=4 background-color="#05101cc0" border-left="3px solid #ffb86b" pointer-events="none" testId="hint-crush" animation="rise 400ms ease-out"
+              text "TEAR A CHUTE:" font-size=11 font-weight=700 letter-spacing=2 white-space="nowrap" color="#ffd7a8"
+              text "DROP HIM ON THE LANDED" font-size=11 font-weight=700 letter-spacing=1 white-space="nowrap" color="#ffd7a8"
         if not playing
           button press=play autofocus testId="play" aria-label="Touch to play" position="absolute" inset=0 background-color="#070b1f66"
             column align-items="center" gap=14 animation="rise 600ms ease-out"

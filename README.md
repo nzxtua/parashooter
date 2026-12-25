@@ -103,7 +103,7 @@ bun exact.mjs agent web "tap play" "clock +3000" "tap world down" "clock +1100" 
 | `art/source/` | The painted sprites, on flat magenta |
 | `art/textures/` | The baked game textures |
 | `tools/cutout.mjs` | Cuts the sprites out of their magenta, builds the gun's frames, the ground and the moon |
-| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate, gauge, score glyphs, the armoured helicopter and the Shahed's dive |
+| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate, gauge, score glyphs, the explosion and smoke flipbooks, the armoured helicopter and the Shahed's dive |
 | `tools/sounds` | Synthesizes the effects and the four layers of the music |
 | `docs/parashooter-design.md` | The design and the decisions behind it |
 

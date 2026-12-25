@@ -109,6 +109,23 @@ await page.evaluate(() => {
     g.drawImage(cur, 0, 0, o.width, o.height);
     return o;
   };
+  // An atlas of a picture turned -half … half steps (counter-clockwise) about its
+  // middle, `cols` cells a row: the renderer never turns a sprite.
+  H.turned = (c, scale, step, half, cols, cw, ch) => {
+    const n = 2 * half + 1;
+    const o = H.make(cols * cw, Math.ceil(n / cols) * ch);
+    const g = o.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    for (let k = 0; k < n; k++) {
+      g.save();
+      g.translate((k % cols) * cw + cw / 2, Math.floor(k / cols) * ch + ch / 2);
+      g.rotate(-(k - half) * step * Math.PI / 180);
+      g.scale(scale, scale);
+      g.drawImage(c, -c.width / 2, -c.height / 2);
+      g.restore();
+    }
+    return o;
+  };
   H.png = (c) => c.toDataURL('image/png');
   // Alpha-premultiplied scratch for rendering; returns the canvas's bounds.
 });
@@ -118,7 +135,7 @@ const source = (name) => `data:image/jpeg;base64,${readFileSync(resolve(root, `a
 // 4×4 blocks; any other ships as RGBA8, four times the memory. An atlas grows
 // clear texels right and below, so its cells stay put; a whole picture is
 // stretched to the next block, by at most three texels.
-const atlas = /^(gun|barrel|gun-glow|trooper-swing|rig-)/;
+const atlas = /^(gun|barrel|gun-glow|trooper-swing|rig-|bomb|quad)/;
 const save = async (name, url) => {
   url = await page.evaluate(async ([url, pad]) => {
     const c = await H.load(url);
@@ -149,11 +166,12 @@ const jobs = {
     const o = H.resize(H.crop(c, b), 896, Math.round(896 * b.h / b.w));
     return { tex: [['jet', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
   }, u),
+  // The bomb turned -4° … 4° by 1°, for its wobble.
   bomb: (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
     const b = H.bbox(c);
     const o = H.resize(H.crop(c, b), Math.round(320 * b.w / b.h), 320);
-    return { tex: [['bomb', H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
+    return { tex: [['bomb', H.png(H.turned(o, 0.5, 1, 4, 9, 60, 168))]], meta: { bbox: b, size: [o.width, o.height] } };
   }, u),
   // Missiles and drones fly left, as the jet does; the quadcopter faces us.
   // Their sprites are cut to their box.
@@ -163,15 +181,17 @@ const jobs = {
     const o = H.resize(H.crop(c, b), W, Math.round(W * b.h / b.w));
     return { tex: [[name, H.png(o)]], meta: { bbox: b, size: [o.width, o.height] } };
   }, [u, name, W])])),
-  // The quadcopter, and a copy without the bomb it carries, for after the drop.
+  // The quadcopter, and a copy without the bomb it carries, for after the drop,
+  // each turned -16° … 16° by 2°, for its lean.
   quad: (u) => page.evaluate(async (u) => {
     const c = H.key(await H.load(u));
     const b = H.bbox(c);
     const W = 512, Hh = Math.round(W * b.h / b.w);
-    const o = H.resize(H.crop(c, b), W, Hh);
+    const lean = () => H.png(H.turned(H.resize(H.crop(c, b), W, Hh), 160 / W, 2, 8, 6, 176, 116));
+    const armed = lean();
     // The bomb and its rack, in the source's pixels.
     c.getContext('2d').clearRect(570, 465, 205, 78);
-    return { tex: [['quad', H.png(o)], ['quad-empty', H.png(H.resize(H.crop(c, b), W, Hh))]], meta: { bbox: b, size: [o.width, o.height] } };
+    return { tex: [['quad', armed], ['quad-empty', lean()]], meta: { bbox: b, size: [W, Hh] } };
   }, u),
   // The painted parachute, cut above its straps (the Trooper's figure carries
   // those). A neon rim traces the canopy's edge, and a torn copy has a star hole.

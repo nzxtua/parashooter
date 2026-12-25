@@ -1,7 +1,7 @@
-use exact_game::{Environment, InputEvent, PointerPhase, Sim, Transform, Vec3, sim_with_art};
+use exact_game::{Environment, InputEvent, PointerPhase, Sim, Sprite, Transform, Vec3, sim_with_art};
 use parashooter_logic::{
     ARMOUR_HITS, Cause,
-    BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Run, Shot, spawn_quad, spawn_trooper};
+    BOMBER_EVERY, Chute, FOES, Foe, Crate, DAY_S, Bomb, Bomber, Bonus, CALM_S, GROUND_Y, Trooper, WAVE_S, spawn_bomb, spawn_crate, Heli, Missile, Options, Parashooter, Quad, Rotor, Run, Shot, spawn_quad, spawn_trooper};
 
 fn start() -> Sim<Parashooter> {
     let mut game: Sim<Parashooter> = sim_with_art!(Options {
@@ -739,4 +739,42 @@ fn a_run_saved_mid_fight_plays_on_the_same() {
         game.run(3000.0);
     }
     assert!(game.save().unwrap() == restored.save().unwrap());
+}
+
+#[test]
+fn a_big_kill_holds_even_the_rotors_still() {
+    let mut game = start();
+    game.run(1500.0);
+    spawn_bomb(game.world_mut(), Vec3::new(0.0, 9.0, 0.0), 0.75);
+    finger(&mut game, PointerPhase::Down, 200.0, 100.0);
+    let mut waited = 0;
+    while game.world().count::<Bomb>(|_| true) > 0 {
+        game.run(1000.0 / 120.0);
+        waited += 1;
+        assert!(waited < 200, "the bomb was never hit");
+    }
+    let rotors = |game: &Sim<Parashooter>| -> Vec<f32> {
+        game.world().query::<(&Transform, &Rotor)>().iter().map(|(_, (pose, _))| pose.scale.x).collect()
+    };
+    game.run(1000.0 / 120.0);
+    let held = rotors(&game);
+    assert!(!held.is_empty());
+    game.run(40.0);
+    assert_eq!(rotors(&game), held);
+    game.run(60.0);
+    assert_ne!(rotors(&game), held, "they spin again after");
+}
+
+#[test]
+fn a_quadcopter_leans_into_its_flight_and_levels_out() {
+    let mut game = start();
+    let quad = spawn_quad(game.world_mut(), 1.0, 10.0, 0.0);
+    let frame = |game: &Sim<Parashooter>| game.world().get::<Sprite>(quad).unwrap().frame;
+    let level = frame(&game);
+    game.run(1000.0);
+    assert_ne!(frame(&game), level);
+    while game.world().get::<Quad>(quad).unwrap().hovered < 1.0 {
+        game.run(100.0);
+    }
+    assert_eq!(frame(&game), level, "hovering");
 }

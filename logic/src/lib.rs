@@ -143,6 +143,10 @@ const ARMOUR_CHANCE: f32 = 0.15;
 const ARMOUR_GROWTH: f32 = 0.1;
 const ARMOUR_CHANCE_MAX: f32 = 0.6;
 pub const ARMOUR_HITS: u32 = 3;
+/// A round it stops lights an armoured helicopter up this long, and bounces it
+/// up to about this far.
+const DENT_FLASH_S: f32 = 0.09;
+const KNOCK_Y: f32 = 0.22;
 /// A Trooper's centre when standing.
 const STAND: f32 = 0.425;
 /// A Trooper without a parachute drops like a stone.
@@ -228,12 +232,16 @@ const DIVE_CELL_U: f32 = 1.2 * 336.0 / 320.0;
 const QUAD_FROM_WAVE: u32 = 3;
 const QUAD_GAP_S: std::ops::Range<f32> = 14.0..20.0;
 const QUAD_Y: std::ops::Range<f32> = 9.5..11.5;
-const QUAD_SIZE: [f32; 2] = [1.0, 0.42];
+const QUAD_WIDTH: f32 = 1.0;
+/// quad.tex and quad-empty.tex: the drone, 160 texels wide, leaning.
+const QUAD_ART: Turned = Turned { step: 2.0, half: 8, cols: 6, cell: [176, 116] };
 const QUAD_SPEED: f32 = 2.2;
 const QUAD_HOVER_S: f32 = 2.5;
 /// Bombs drawn at these scales of bomb.tex; both keep the same generous reach.
 const BOMBER_BOMB: f32 = 0.75;
 const QUAD_BOMB: f32 = 0.3;
+/// bomb.tex: the bomb, 160 texels long, as it wobbles.
+const BOMB_ART: Turned = Turned { step: 1.0, half: 4, cols: 9, cell: [60, 168] };
 /// A helicopter drops a Crate instead of a Trooper this often.
 const CRATE_CHANCE: f32 = 0.12;
 const CRATE_FALL: f32 = 1.4;
@@ -249,6 +257,8 @@ const TRIPLE_S: f32 = 6.0;
 const FAN: f32 = 0.17;
 const SHOCK_S: f32 = 0.6;
 const FIREBALL_S: f32 = 0.45;
+/// How long the fireball takes to burn out into smoke, once the flash has gone.
+const BLAST_S: f32 = 1.15;
 /// Shots fired up to this long after a hit cannot miss: holding fire
 /// through a kill, then moving on, keeps Combo.
 const GRACE_S: f32 = 0.35;
@@ -294,15 +304,20 @@ pub struct Heli {
     pub armoured: bool,
     /// Hits its armour still takes before the one that downs it.
     pub armour: u32,
+    /// When its armour last stopped a round, on the world's clock, and how far
+    /// the blow has it off its line of flight now.
+    pub dented: Option<f32>,
+    pub knock: f32,
 }
 #[derive(Default, Component)]
 pub struct Trooper {
     pub landed: bool,
     /// Its parachute was shot through.
     pub falling: bool,
-    pub falling_since: u64,
+    /// When, on the world's clock.
+    pub falling_since: f32,
     /// When it touched down, for the landing's squash.
-    pub landed_at: u64,
+    pub landed_at: f32,
     /// The guard's rounds it has taken.
     pub wounds: u32,
     /// Offsets its swing under the canopy from its neighbours'.
@@ -351,7 +366,7 @@ pub struct Far;
 #[derive(Default, Component)]
 pub struct Chute {
     /// When a shot tore it; it stays on, fluttering, as the Trooper falls.
-    pub torn: Option<u64>,
+    pub torn: Option<f32>,
 }
 /// A parachute's neon rim.
 #[derive(Default, Component)]
@@ -449,7 +464,7 @@ pub struct Missile {
     pub velocity_x: f32,
     /// It dives on the Turret; when it nosed down.
     pub dives: bool,
-    pub diving: Option<u64>,
+    pub diving: Option<f32>,
     pub points: u32,
     /// Half its width and height, where a shot hits it.
     pub reach: [f32; 2],
@@ -541,6 +556,9 @@ pub struct Run {
     /// When the Turret fell, and to what; the Run ends `DOWN_S` later.
     pub down: Option<u64>,
     pub cause: Cause,
+    /// Seconds at the world's pace: slow-mo slows it and a freeze stops it, so
+    /// whatever moves by it does too.
+    pub clock: f32,
     freeze_until: u64,
     /// The last blast that shook the view, and how hard.
     shaken_at: u64,
@@ -627,6 +645,9 @@ impl Game for Parashooter {
         "muzzle.tex",
         "crate.tex",
         "bomb.tex",
+        "blast-0.tex",
+        "blast-1.tex",
+        "puff.tex",
         "cruise.tex",
         "rocket.tex",
         "shahed.tex",
@@ -848,6 +869,8 @@ impl Game for Parashooter {
         }
         w.busy("a Run is on");
         w.resource_mut::<Run>().tilt = input.stick("tilt");
+        let passed = w.dt() * pace(w);
+        w.resource_mut::<Run>().clock += passed;
         waves(w);
         turret(w, input);
         shots(w);
@@ -870,6 +893,7 @@ impl Game for Parashooter {
         muzzle(w);
         fireballs(w);
         cover(w);
+        dents(w);
         popups(w);
         danger(w);
         gauge(w);
@@ -1087,6 +1111,7 @@ fn publish(w: &World) {
     let showing = run.spree > 0 && w.tick() - run.spree_at < ticks(STICKER_S);
     w.publish("spree", if showing { run.spree } else { 0 });
     w.publish("spreeId", run.spree_shown);
+    w.publish("bonus", w.tick() < run.slow_until.max(run.triple_until).max(run.rapid_until));
 }
 
 /// 0 to 1 through a reload, or None with rounds in the magazine.
@@ -1401,22 +1426,24 @@ fn spawn_round(w: &mut World, at: Vec3, dir: Vec3, low: bool) {
             rotation: Quat::from_rotation_z(math::atan2(-dir.x, dir.y)),
             ..Transform::at(at.x, at.y, 0.1)
         },
-        // A slim white-hot core; its trail is born where the shot was.
+        // A slim white-hot core. Its trail is born where the shot was, a streak a
+        // tick, each long enough to run into the next.
         Mesh::capsule(0.028, 0.34),
         Material::hex("#fff2d0").emissive(9.0, 6.0, 2.6),
         WorldSpace::default(),
         Emitter {
             shape: Shape::Point,
-            rate: 420.0,
+            rate: Parashooter::HZ as f32,
             lifetime: 0.16,
-            speed: 0.0,
+            speed: 1.0,
             spread: 0.0,
             gravity: Vec3::ZERO,
-            size: [0.09, 0.0],
-            color: [[5.0, 2.4, 0.5, 0.9], [2.4, 0.3, 0.05, 0.0]],
+            size: [0.13, 0.0],
+            color: [[6.0, 2.8, 0.6, 0.8], [2.6, 0.3, 0.05, 0.0]],
             bound: [-0.5, -3.5, -0.5, 0.5, 0.5, 0.5],
             ..Emitter::sparks()
         },
+        streaks(0.42),
         Shot {
             velocity: dir * SHOT_SPEED,
             fired,
@@ -1439,6 +1466,11 @@ fn pace(w: &World) -> f32 {
     } else {
         1.0
     }
+}
+
+/// Seconds on the world's clock.
+fn clock(w: &World) -> f32 {
+    w.resource::<Run>().clock
 }
 
 /// Hold the world still for a moment, and shake the view this hard.
@@ -1576,7 +1608,12 @@ fn shots(w: &mut World) {
 /// so it cannot break Combo, but it scores nothing.
 fn dent(w: &mut World, heli: Entity, armour: u32, at: Vec3) {
     let tick = w.tick();
-    w.get_mut::<Heli>(heli).unwrap().armour = armour - 1;
+    let now = clock(w);
+    {
+        let mut hit = w.get_mut::<Heli>(heli).unwrap();
+        hit.armour = armour - 1;
+        hit.dented = Some(now);
+    }
     w.resource_mut::<Run>().last_hit = Some(tick);
     burst(w, at, [6.0, 4.4, 2.0], SMOKE, 10);
     sfx(w, "hit", 0.8);
@@ -1593,12 +1630,13 @@ fn dent(w: &mut World, heli: Entity, armour: u32, at: Vec3) {
                 spread: 0.6,
                 drag: 1.0,
                 gravity: Vec3::new(0.0, 0.6, 0.0),
-                size: [0.2, 0.7],
-                color: [[0.12, 0.11, 0.1, 0.7], [0.3, 0.3, 0.3, 0.0]],
+                size: [0.3, 1.0],
+                color: [[0.12, 0.11, 0.1, 0.8], [0.3, 0.3, 0.3, 0.0]],
                 additive: false,
                 bound: [-4.0, -1.0, -1.0, 4.0, 3.0, 1.0],
                 ..Emitter::sparks()
             },
+            puffs(),
         ));
     }
 }
@@ -1702,14 +1740,14 @@ const RIM: [f32; 4] = [1.2, 4.0, 3.6, 1.0];
 
 /// Swap in the holed canopy; it stays on the Trooper, who starts to fall.
 fn tear_chute(w: &mut World, trooper: Entity) {
-    let tick = w.tick();
+    let now = clock(w);
     let chute = w
         .query::<(&Parent, &Chute)>()
         .iter()
         .find(|(_, (parent, _))| parent.0 == trooper)
         .map(|(e, _)| e);
     if let Some(chute) = chute {
-        w.get_mut::<Chute>(chute).unwrap().torn = Some(tick);
+        w.get_mut::<Chute>(chute).unwrap().torn = Some(now);
         w.get_mut::<Sprite>(chute).unwrap().texture = "chute-torn.tex".into();
         let rim = w
             .query::<(&Parent, &Rim)>()
@@ -1722,7 +1760,7 @@ fn tear_chute(w: &mut World, trooper: Entity) {
     }
     let mut t = w.get_mut::<Trooper>(trooper).unwrap();
     t.falling = true;
-    t.falling_since = tick;
+    t.falling_since = now;
 }
 
 /// A paper canopy with a neon rim, the skill shot's target.
@@ -1792,6 +1830,7 @@ fn helis(w: &mut World) {
                 cargo,
                 armoured,
                 armour: if armoured { ARMOUR_HITS - 1 } else { 0 },
+                ..Heli::default()
             },
             AudioSource::new("rotor").gain(0.0),
             Spatial { rolloff_factor: 0.0, ..Spatial::default() },
@@ -1822,17 +1861,26 @@ fn helis(w: &mut World) {
     }
 
     let dt = w.dt() * pace(w);
+    let now = clock(w);
     let mut gone = Vec::new();
     let mut drops = Vec::new();
     for (e, (pose, heli)) in w.query::<(&mut Transform, &mut Heli)>().iter() {
         pose.position.x += heli.velocity_x * dt;
+        // A round its armour stops bounces it up, and it settles again.
+        let knock = heli.dented.map_or(0.0, |at| {
+            let age = now - at;
+            KNOCK_Y * math::exp(-age * 7.0) * math::sin(age * 22.0)
+        });
+        pose.position.y += knock - heli.knock;
+        heli.knock = knock;
         let x = pose.position.x;
         if heli.dropped < heli.load {
             let drop_x = heli.drops[heli.dropped as usize];
             if (x - drop_x) * heli.velocity_x >= 0.0 {
                 let cargo = heli.cargo.filter(|_| heli.dropped == 0);
                 heli.dropped += 1;
-                drops.push((Vec3::new(drop_x, pose.position.y - 0.9, 0.0), cargo));
+                // Level, whatever hit it: a seed's attack is the same for all.
+                drops.push((Vec3::new(drop_x, pose.position.y - knock - 0.9, 0.0), cargo));
             }
         }
         if x * heli.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
@@ -1897,6 +1945,7 @@ fn missiles(w: &mut World) {
 
     let dt = w.dt() * pace(w);
     let mut gone = Vec::new();
+    let now = clock(w);
     let tan = math::tan(DIVE_DEG.to_radians());
     let mut struck = false;
     let mut nosed = Vec::new();
@@ -1914,7 +1963,7 @@ fn missiles(w: &mut World) {
         }
         pose.position.x += missile.velocity_x * dt;
         if missile.dives && x * missile.velocity_x < 0.0 && x.abs() * tan <= height {
-            missile.diving = Some(tick);
+            missile.diving = Some(now);
             missile.reach = [0.45, 0.6];
             nosed.push(e);
         } else if x * missile.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
@@ -1934,7 +1983,7 @@ fn missiles(w: &mut World) {
     let diving: Vec<(Entity, u32)> = w
         .query::<&Missile>()
         .iter()
-        .filter_map(|(e, m)| Some((e, ((tick - m.diving?) / ticks(0.12)) as u32)))
+        .filter_map(|(e, m)| Some((e, ((now - m.diving?) / 0.12) as u32)))
         .collect();
     for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Cover)>().iter() {
         if let Some(&(_, step)) = diving.iter().find(|(e, _)| *e == parent.0) {
@@ -2004,12 +2053,13 @@ fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind, dives: bo
             spread: 0.5,
             drag: 1.0,
             gravity: Vec3::new(0.0, 0.3, 0.0),
-            size: [0.14, 0.5],
+            size: [0.22, 0.75],
             color: [[0.85, 0.85, 0.82, 0.5], [0.4, 0.4, 0.4, 0.0]],
             additive: false,
             bound: [-6.0, -1.0, -1.0, 6.0, 1.0, 1.0],
             ..Emitter::sparks()
         },
+        puffs(),
     ));
     missile
 }
@@ -2031,7 +2081,7 @@ fn quads(w: &mut World) {
     }
 
     let dt = w.dt() * pace(w);
-    let t = tick as f32 / Parashooter::HZ as f32;
+    let t = clock(w);
     let mut gone = Vec::new();
     let mut drops = Vec::new();
     for (e, (pose, quad, sprite)) in w.query::<(&mut Transform, &mut Quad, &mut Sprite)>().iter() {
@@ -2056,7 +2106,7 @@ fn quads(w: &mut World) {
         }
         // It leans into its flight and bobs on the air it pushes down.
         pose.position.y = quad.y + 0.06 * math::sin(t * 2.3 + quad.from);
-        pose.rotation = Quat::from_rotation_z(-0.12 * quad.velocity_x);
+        sprite.frame = QUAD_ART.frame(-0.12 * quad.velocity_x);
         if quad.dropped && pose.position.x.abs() > OFFSCREEN_X {
             gone.push(e);
         }
@@ -2078,7 +2128,7 @@ pub fn spawn_quad(w: &mut World, from: f32, y: f32, hover_x: f32) -> Entity {
             y,
             ..Quad::default()
         },
-        Sprite::new("quad.tex", QUAD_SIZE),
+        QUAD_ART.sprite("quad.tex", QUAD_WIDTH / 160.0),
         Daylit { strength: 0.6, haze: 0.0 },
         Cover,
         AudioSource::new("whine").gain(0.0),
@@ -2100,7 +2150,7 @@ pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
         Parent(trooper),
         Transform::at(0.0, STRAPS, 0.0),
         Sprite {
-            frame: swing_frame(0.0),
+            frame: SWING.frame(0.0),
             ..Sprite::new("trooper-swing.tex", [SWING_CELL_U, SWING_CELL_U])
         },
         Figure,
@@ -2116,7 +2166,7 @@ pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
 fn troopers(w: &mut World) {
     let dt = w.dt() * pace(w);
     let fall = fall_speed(w.resource::<Run>().wave);
-    let tick = w.tick();
+    let now = clock(w);
     let mut landed = Vec::new();
     let mut crashed = Vec::new();
     for (e, (pose, trooper)) in w.query::<(&mut Transform, &mut Trooper)>().iter() {
@@ -2125,7 +2175,7 @@ fn troopers(w: &mut World) {
         }
         // A holed canopy still drags a little: the fall builds up over half a second.
         let speed = if trooper.falling {
-            let t = (tick - trooper.falling_since) as f32 / ticks(0.5) as f32;
+            let t = (now - trooper.falling_since) / 0.5;
             math::lerp(fall, STONE_SPEED, t.min(1.0))
         } else {
             fall
@@ -2137,7 +2187,7 @@ fn troopers(w: &mut World) {
                 crashed.push((e, pose.position.x));
             } else {
                 trooper.landed = true;
-                trooper.landed_at = tick;
+                trooper.landed_at = now;
                 landed.push((e, pose.position.x));
             }
         }
@@ -2179,20 +2229,19 @@ fn troopers(w: &mut World) {
 /// Troopers' poses: a slow pendulum under the canopy, while the canopy leans
 /// back against it; a tumble once it is holed; and a springy squash on landing.
 fn poses(w: &mut World) {
-    let tick = w.tick();
-    let t = tick as f32 / Parashooter::HZ as f32;
+    let t = clock(w);
     // Each figure's turn, and the point it turns about, from the body's middle.
     let mut turns = Vec::new();
     for (e, (pose, trooper)) in w.query::<(&mut Transform, &Trooper)>().iter() {
         if trooper.landed {
-            let since = (tick - trooper.landed_at) as f32 / Parashooter::HZ as f32;
+            let since = t - trooper.landed_at;
             let k = math::exp(-since * 9.0) * math::cos(since * 24.0);
             let squash = 0.2 * k;
             pose.scale = Vec3::new(1.0 + 0.6 * squash, 1.0 - squash, 1.0);
             pose.position.y = GROUND_Y + STAND * (1.0 - squash);
         } else if trooper.falling {
             // Tumbling about its middle.
-            let age = (tick - trooper.falling_since) as f32 / Parashooter::HZ as f32;
+            let age = t - trooper.falling_since;
             let flail = (age * 2.0).min(1.0);
             turns.push((e, flail * 0.45 * math::sin(age * 11.0 + trooper.phase), 0.0));
         } else {
@@ -2206,7 +2255,7 @@ fn poses(w: &mut World) {
         if let Some(&(angle, about)) = turns.get(&parent.0) {
             let arm = STRAPS - about;
             pose.position = Vec3::new(-arm * math::sin(angle), about + arm * math::cos(angle), 0.0);
-            sprite.frame = swing_frame(angle);
+            sprite.frame = SWING.frame(angle);
         }
     }
 }
@@ -2214,12 +2263,33 @@ fn poses(w: &mut World) {
 /// The figure's atlas (`tools/cutout.mjs trooper`): it turned -36° … 36° by 2°,
 /// seven square cells a row, the straps' top at each cell's centre. A cell's
 /// side in texels and in world units, and the straps' height over the middle.
+const SWING: Turned = Turned { step: 2.0, half: 18, cols: 7, cell: [SWING_CELL; 2] };
 const SWING_CELL: u16 = 280;
 const SWING_CELL_U: f32 = SWING_CELL as f32 / 0.28 * (0.85 / 480.0);
 const STRAPS: f32 = 0.425;
-fn swing_frame(angle: f32) -> [u16; 4] {
-    let k = (math::round(angle.to_degrees() / 2.0) as i32 + 18).clamp(0, 36) as u16;
-    [k % 7 * SWING_CELL, k / 7 * SWING_CELL, SWING_CELL, SWING_CELL]
+
+/// An atlas of a picture turned -`half` … `half` steps of `step` degrees
+/// (counter-clockwise), `cols` cells a row: a sprite is never turned when drawn,
+/// whatever its Transform says, so what leans picks a cell.
+struct Turned {
+    step: f32,
+    half: i32,
+    cols: u16,
+    cell: [u16; 2],
+}
+impl Turned {
+    fn frame(&self, angle: f32) -> [u16; 4] {
+        let k = (math::round(angle.to_degrees() / self.step) as i32 + self.half).clamp(0, 2 * self.half) as u16;
+        let [w, h] = self.cell;
+        [k % self.cols * w, k / self.cols * h, w, h]
+    }
+    /// The picture upright, at this many world units a texel.
+    fn sprite(&self, texture: &str, unit: f32) -> Sprite {
+        Sprite {
+            frame: self.frame(0.0),
+            ..Sprite::new(texture, self.cell.map(|n| f32::from(n) * unit))
+        }
+    }
 }
 
 /// World units per texel of the puppet sheet as cut (`tools/cutout.mjs rig`).
@@ -2373,14 +2443,16 @@ fn reach(shoulder: [f32; 2], target: [f32; 2]) -> (f32, f32) {
 /// Pose every puppet from how far it moved this tick: the cycle advances with
 /// the ground covered, so feet do not skate. Standing, it faces the Turret.
 fn gait(w: &mut World) {
-    let dt = w.dt();
-    let t = w.tick() as f32 / Parashooter::HZ as f32;
+    let dt = w.dt() * pace(w);
+    let t = clock(w);
     let mut stances = std::collections::BTreeMap::new();
     for (e, (pose, g)) in w.query::<(&Transform, &mut Gait)>().iter() {
         let dx = pose.position.x - g.last_x;
         g.last_x = pose.position.x;
         let moving = dx.abs() > 1e-5;
-        if moving {
+        if dt == 0.0 {
+            // Held still, it keeps its stride and the way it faces.
+        } else if moving {
             g.cycle += dx.abs() / STRIDE * std::f32::consts::TAU;
             g.facing = dx.signum();
         } else {
@@ -2427,7 +2499,7 @@ fn gait(w: &mut World) {
 /// Landed Troopers get up and run to the line beside the Turret, nearest
 /// first; whoever is killed leaves a gap the ones behind close up.
 fn queue(w: &mut World) {
-    let tick = w.tick();
+    let now = clock(w);
     let dt = w.dt() * pace(w);
     let storming = w.resource::<Run>().storm.map(|s| s.side);
     for side in [-1.0f32, 1.0] {
@@ -2444,7 +2516,7 @@ fn queue(w: &mut World) {
         for (slot, (e, _)) in line.into_iter().enumerate() {
             let goal = side * (QUEUE_X + QUEUE_GAP * slot as f32);
             let trooper = w.get::<Trooper>(e).unwrap();
-            if tick - trooper.landed_at < ticks(GET_UP_S) {
+            if now - trooper.landed_at < GET_UP_S {
                 continue;
             }
             let mut pose = w.get_mut::<Transform>(e).unwrap();
@@ -2607,7 +2679,7 @@ pub fn spawn_bomb(w: &mut World, at: Vec3, scale: f32) -> Entity {
     w.spawn((
         Parent(bomb),
         Transform::default(),
-        Sprite::new("bomb.tex", [0.39 * scale, 1.4 * scale]),
+        BOMB_ART.sprite("bomb.tex", 1.4 * scale / 160.0),
         Daylit { strength: 0.7, haze: 0.0 },
         Cover,
     ));
@@ -2624,12 +2696,13 @@ pub fn spawn_bomb(w: &mut World, at: Vec3, scale: f32) -> Entity {
             spread: 0.6,
             drag: 1.0,
             gravity: Vec3::new(0.0, 0.5, 0.0),
-            size: [0.16, 0.55],
+            size: [0.24, 0.8],
             color: [[0.55, 0.55, 0.52, 0.5], [0.3, 0.3, 0.3, 0.0]],
             additive: false,
             bound: [-1.5, -1.0, -0.5, 1.5, 4.0, 0.5],
             ..Emitter::sparks()
         },
+        puffs(),
     ));
     bomb
 }
@@ -2664,11 +2737,20 @@ fn bombers(w: &mut World) {
         spawn_bomb(w, at, BOMBER_BOMB);
     }
 
-    let t = tick as f32 / Parashooter::HZ as f32;
-    for (_, (pose, _)) in w.query::<(&mut Transform, &Bomb)>().iter() {
+    // The fins steady it with a slow, shallow wobble.
+    let wobble = Quat::from_rotation_z(0.06 * math::sin(clock(w) * 3.1));
+    let frame = BOMB_ART.frame(0.06 * math::sin(clock(w) * 3.1));
+    let mut falling = Vec::new();
+    for (e, (pose, _)) in w.query::<(&mut Transform, &Bomb)>().iter() {
         pose.position.y -= BOMB_SPEED * dt;
-        // The fins steady it with a slow, shallow wobble.
-        pose.rotation = Quat::from_rotation_z(0.06 * math::sin(t * 3.1));
+        // Turns what hangs on it: the light and the smoke at its tail.
+        pose.rotation = wobble;
+        falling.push(e);
+    }
+    for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Cover)>().iter() {
+        if falling.contains(&parent.0) {
+            sprite.frame = frame;
+        }
     }
     let hit: Vec<Entity> = w
         .query::<(&Transform, &Bomb)>()
@@ -2928,7 +3010,7 @@ const CLOUD_DEPTH: f32 = 0.4;
 /// Spin rotors, flap torn canopies, drift clouds and shift the scenery
 /// against the device's tilt; presentation only, never read by the rules.
 fn motion(w: &mut World) {
-    let t = w.tick() as f32 / Parashooter::HZ as f32;
+    let t = clock(w);
     let dt = w.dt() * pace(w);
     for (_, (pose, rotor)) in w.query::<(&mut Transform, &Rotor)>().iter() {
         pose.scale.x = math::cos(t * 28.0 + rotor.phase).abs().max(0.15);
@@ -2941,7 +3023,7 @@ fn motion(w: &mut World) {
     let mut torn = std::collections::BTreeMap::new();
     for (e, (pose, chute)) in w.query::<(&mut Transform, &Chute)>().iter() {
         let Some(at) = chute.torn else { continue };
-        let age = (tick - at) as f32 / Parashooter::HZ as f32;
+        let age = t - at;
         let sag = (age / 0.6).min(1.0);
         pose.scale = Vec3::new(1.0 + 0.1 * math::sin(age * 38.0), 1.0 - 0.3 * sag, 1.0);
         pose.position.x = 0.07 * math::sin(age * 21.0);
@@ -2984,12 +3066,42 @@ fn motion(w: &mut World) {
     }
 }
 
-/// A vehicle's death: a swelling fireball, fire sparks, black smoke rolling up
-/// and debris falling away. `scale` 1 is a helicopter's.
+/// Particles drawn as streaks along their flight: this many seconds of it long.
+fn streaks(stretch: f32) -> ParticleLook {
+    ParticleLook { stretch, ..ParticleLook::default() }
+}
+
+/// Particles drawn as billowing smoke, thinning over their lives.
+fn puffs() -> ParticleLook {
+    ParticleLook { texture: "puff.tex".into(), atlas: [4, 4], ..ParticleLook::default() }
+}
+
+/// A burst at the world's pace. The engine ages particles by the tick, so one
+/// born in slow-mo is thrown slower and lives longer instead: the same flight,
+/// drawn out. It keeps that pace to its end.
+fn throw(w: &mut World, at: Vec3, burst: Emitter, look: ParticleLook) {
+    let tick = w.tick();
+    let k = if tick < w.resource::<Run>().slow_until { SLOW_PACE } else { 1.0 };
+    let lifetime = burst.lifetime / k;
+    w.spawn((
+        Transform::at(at.x, at.y, at.z),
+        Emitter {
+            speed: burst.speed * k,
+            gravity: burst.gravity * k * k,
+            drag: burst.drag * k,
+            lifetime,
+            ..burst
+        },
+        ParticleLook { stretch: look.stretch / k, ..look },
+        Fx { until: tick + ticks(lifetime + 0.1) },
+    ));
+}
+
+/// A vehicle's death: a flash, a fireball rolling up into smoke, streaking
+/// sparks and splinters, and smoke left hanging. `scale` 1 is a helicopter's.
 fn explode(w: &mut World, at: Vec3, scale: f32) {
     sfx(w, "boom", (0.45 * scale).min(0.8) * BOOM_HEADROOM);
     let tick = w.tick();
-    let until = tick + ticks(2.2);
     w.spawn((
         Transform::at(at.x, at.y, 0.6),
         Sprite::new("muzzle.tex", [1.0, 1.0]),
@@ -2999,57 +3111,80 @@ fn explode(w: &mut World, at: Vec3, scale: f32) {
     let n = |count: f32| (count * scale) as u32;
     let spread = std::f32::consts::PI;
     let bound = [-6.0, -8.0, -1.0, 6.0, 6.0, 1.0];
-    w.spawn((
-        Transform::at(at.x, at.y, 0.5),
+    let burst = |seed: u64, count: u32, lifetime: f32| Emitter {
+        spread,
+        bound,
+        ..Emitter::sparks().rate(0.0).lifetime(lifetime).seed(seed).burst(count)
+    };
+    // The fireball: one particle that plays the whole flipbook.
+    throw(
+        w,
+        Vec3::new(at.x, at.y, 0.45),
         Emitter {
-            spread,
-            speed: 7.0 * scale,
-            drag: 2.2,
-            gravity: Vec3::new(0.0, -2.0, 0.0),
-            size: [0.22 * scale, 0.0],
-            color: [[8.0, 3.6, 0.9, 1.0], [5.0, 0.8, 0.1, 0.0]],
-            bound,
-            ..Emitter::sparks().rate(0.0).lifetime(0.7).seed(tick).burst(n(70.0))
+            speed: 0.0,
+            gravity: Vec3::new(0.0, 0.5, 0.0),
+            size: [3.3 * scale, 3.9 * scale],
+            color: [[3.6, 3.0, 2.6, 1.0], [0.7, 0.7, 0.7, 1.0]],
+            additive: false,
+            ..burst(tick, 1, BLAST_S)
         },
-        Fx { until },
-    ));
-    w.spawn((
-        Transform::at(at.x, at.y, 0.4),
+        ParticleLook {
+            texture: ["blast-0.tex", "blast-1.tex"][(tick % 2) as usize].into(),
+            atlas: [6, 5],
+            ..ParticleLook::default()
+        },
+    );
+    throw(
+        w,
+        Vec3::new(at.x, at.y, 0.5),
         Emitter {
-            spread,
-            speed: 1.6 * scale,
+            speed: 9.0 * scale,
+            drag: 2.4,
+            gravity: Vec3::new(0.0, -4.0, 0.0),
+            size: [0.11 * scale, 0.0],
+            color: [[8.0, 3.6, 0.9, 1.0], [5.0, 0.8, 0.1, 0.0]],
+            ..burst(tick + 1, n(46.0), 0.7)
+        },
+        streaks(0.06),
+    );
+    throw(
+        w,
+        // Far enough back that no puff, thrown in depth too, covers the fire.
+        Vec3::new(at.x, at.y, 0.4 - 1.2 * scale),
+        Emitter {
+            shape: Shape::Sphere(0.5 * scale),
+            speed: 0.9 * scale,
             drag: 1.5,
             gravity: Vec3::new(0.0, 0.9, 0.0),
-            size: [0.45 * scale, 1.15 * scale],
-            color: [[0.07, 0.06, 0.06, 0.85], [0.18, 0.17, 0.16, 0.0]],
+            size: [0.8 * scale, 1.9 * scale],
+            color: [[0.13, 0.12, 0.12, 0.7], [0.3, 0.29, 0.28, 0.0]],
             additive: false,
-            bound,
-            ..Emitter::sparks().rate(0.0).lifetime(1.9).seed(tick + 1).burst(n(18.0))
+            ..burst(tick + 2, n(7.0), 1.9)
         },
-        Fx { until },
-    ));
-    w.spawn((
-        Transform::at(at.x, at.y, 0.45),
+        puffs(),
+    );
+    throw(
+        w,
+        Vec3::new(at.x, at.y, 0.42),
         Emitter {
-            spread,
             speed: 6.0 * scale,
             drag: 0.4,
             gravity: Vec3::new(0.0, -9.0, 0.0),
-            size: [0.13, 0.1],
+            size: [0.1, 0.06],
             color: [[0.1, 0.1, 0.09, 1.0], [0.05, 0.05, 0.05, 1.0]],
             additive: false,
-            bound,
-            ..Emitter::sparks().rate(0.0).lifetime(1.4).seed(tick + 2).burst(n(24.0))
+            ..burst(tick + 3, n(18.0), 1.4)
         },
-        Fx { until },
-    ));
+        streaks(0.03),
+    );
 }
 
 /// One invisible burst of each kind of particle, so the renderer makes its
 /// particle pipelines while the title shows, not at the first explosion
 /// (a stall of hundreds of milliseconds on a phone).
 fn warm_up(w: &mut World) {
-    for (additive, seed) in [(true, 0), (false, 1)] {
+    let looks = [(true, ParticleLook::default()), (false, ParticleLook::default()), (false, puffs())];
+    for (seed, (additive, look)) in (0..).zip(looks) {
         w.spawn((
             Transform::at(0.0, VIEW_HEIGHT / 2.0, 0.5),
             Emitter {
@@ -3059,6 +3194,7 @@ fn warm_up(w: &mut World) {
                 bound: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
                 ..Emitter::sparks().rate(0.0).lifetime(1.0).seed(seed).burst(1)
             },
+            look,
             Fx { until: ticks(1.0) },
         ));
     }
@@ -3084,7 +3220,7 @@ pub fn darkness(tick: u64) -> f32 {
 /// At night foes go dark, and a tracer or a blast near one lights it up. Their
 /// beacons and the parachutes' rims never go out.
 fn cover(w: &mut World) {
-    let t = w.tick() as f32 / Parashooter::HZ as f32;
+    let t = clock(w);
     for (_, (sprite, beacon)) in w.query::<(&mut Sprite, &Beacon)>().iter() {
         // Danger blinks twice as fast and is larger, for eyes that cannot tell the colours.
         let rate = if beacon.color == RED { 3.2 } else { 1.6 };
@@ -3117,6 +3253,24 @@ fn cover(w: &mut World) {
         let warm = [0.9, 0.55, 0.2].map(|c| c * light * stars);
         for (c, warm) in sprite.color.0.iter_mut().zip(warm) {
             *c = *c * dark + warm;
+        }
+    }
+}
+
+/// Light up a helicopter whose armour has just stopped a round, day or night.
+fn dents(w: &mut World) {
+    let now = clock(w);
+    let lit: Vec<(Entity, f32)> = w
+        .query::<&Heli>()
+        .iter()
+        .filter_map(|(e, heli)| Some((e, 1.0 - (now - heli.dented?) / DENT_FLASH_S)))
+        .filter(|&(_, left)| left > 0.0)
+        .collect();
+    for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Cover)>().iter() {
+        if let Some((_, left)) = lit.iter().find(|(e, _)| *e == parent.0) {
+            for (c, flash) in sprite.color.0.iter_mut().zip([26.0, 22.0, 17.0]) {
+                *c += flash * left;
+            }
         }
     }
 }
@@ -3177,41 +3331,43 @@ fn fireballs(w: &mut World) {
         let t = ((tick - ball.born) as f32 / ticks(FIREBALL_S) as f32).min(1.0);
         pose.scale = Vec3::splat(ball.size * (0.3 + 0.7 * (1.0 - (1.0 - t) * (1.0 - t))));
         let heat = 1.0 - t;
-        sprite.color = Color([9.0 * heat + 0.4, 4.0 * heat * heat, 1.2 * heat * heat * heat, heat]);
+        // Gone early, to show the fireball inside; its light lasts on for `cover`.
+        sprite.color = Color([9.0 * heat + 0.4, 4.0 * heat * heat, 1.2 * heat * heat * heat, heat * heat * heat]);
     }
 }
 
 /// A burst of sparks and debris where something was shot down.
 fn burst(w: &mut World, at: Vec3, neon: [f32; 3], scraps: [f32; 3], count: u32) {
-    let until = w.tick() + ticks(1.2);
     let seed = w.tick();
-    w.spawn((
-        Transform::at(at.x, at.y, 0.3),
+    throw(
+        w,
+        Vec3::new(at.x, at.y, 0.3),
         Emitter {
             spread: std::f32::consts::PI,
-            speed: 4.0,
+            speed: 5.0,
             drag: 2.5,
             gravity: Vec3::new(0.0, -3.0, 0.0),
-            size: [0.16, 0.0],
+            size: [0.1, 0.0],
             color: [[neon[0], neon[1], neon[2], 1.0], [neon[0], neon[1] * 0.3, 0.0, 0.0]],
             bound: [-4.0, -4.0, -1.0, 4.0, 4.0, 1.0],
             ..Emitter::sparks().rate(0.0).lifetime(0.6).seed(seed).burst(count)
         },
-        Fx { until },
-    ));
-    w.spawn((
-        Transform::at(at.x, at.y, 0.25),
+        streaks(0.06),
+    );
+    throw(
+        w,
+        Vec3::new(at.x, at.y, 0.25),
         Emitter {
             spread: std::f32::consts::PI,
             speed: 2.2,
             drag: 1.2,
             gravity: Vec3::new(0.0, -2.5, 0.0),
-            size: [0.14, 0.1],
+            size: [0.12, 0.08],
             color: [[scraps[0], scraps[1], scraps[2], 1.0], [scraps[0], scraps[1], scraps[2], 0.0]],
             additive: false,
             bound: [-4.0, -6.0, -1.0, 4.0, 4.0, 1.0],
             ..Emitter::sparks().rate(0.0).lifetime(1.1).seed(seed + 1).burst(count / 2)
         },
-        Fx { until },
-    ));
+        streaks(0.03),
+    );
 }

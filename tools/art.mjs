@@ -3,7 +3,7 @@
 // Run: bun tools/art.mjs [name …]   → writes art/textures/*.png (all, or those named)
 // Scenery is painted in daylight colours; the game tints it for the time of day.
 // Neon parts are white masks that the game tints with HDR colours so they bloom.
-import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -153,5 +153,81 @@ for (const name of names) {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: resolve(out, `${name}.png`), omitBackground: true, clip: { x: 0, y: 0, width: +w, height: +h } });
 }
+
+// Flipbooks for the particles, read left to right then top to bottom, computed a
+// pixel at a time: billowing noise in a swelling ball, lit from the upper left.
+// `heat` is how much of it burns, from its birth to its end.
+const flipbooks = {
+  // An explosion: a fireball that rolls up into smoke. Two, so a pair side by
+  // side do not look stamped.
+  'blast-0': { seed: 11, cell: 160, cols: 6, rows: 5, heat: 1 },
+  'blast-1': { seed: 47, cell: 160, cols: 6, rows: 5, heat: 1 },
+  // A puff of pale smoke that thins away; the game tints it.
+  'puff': { seed: 83, cell: 96, cols: 4, rows: 4, heat: 0 },
+};
+const drawn = Object.keys(flipbooks).filter(n => !only.length || only.includes(n));
+for (const name of drawn) {
+  const url = await page.evaluate(({ seed, cell, cols, rows, heat }) => {
+    const hash = (x, y, z) => {
+      let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683) ^ Math.imul(seed, 1274126177);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const mix = (a, b, t) => a + (b - a) * t;
+    const step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const noise = (x, y, z) => {
+      const [i, j, k] = [x, y, z].map(Math.floor);
+      const [u, v, w] = [x - i, y - j, z - k].map(t => t * t * (3 - 2 * t));
+      const row = (b, c) => mix(hash(i, j + b, k + c), hash(i + 1, j + b, k + c), u);
+      return mix(mix(row(0, 0), row(1, 0), v), mix(row(0, 1), row(1, 1), v), w);
+    };
+    // Rounded lumps with creases between them, as billowing smoke has.
+    const billow = (x, y, z) => {
+      let sum = 0, gain = 0.55, f = 1;
+      for (let o = 0; o < 4; o++, gain *= 0.5, f *= 2.1) {
+        // Each octave is turned, or the noise's square grid shows through.
+        const [s, k] = [Math.sin(o * 1.1 + 0.6), Math.cos(o * 1.1 + 0.6)];
+        sum += gain * (1 - Math.abs(2 * noise((x * k - y * s) * f, (x * s + y * k) * f, z * f + o * 9) - 1));
+      }
+      return sum;
+    };
+    const c = document.createElement('canvas');
+    c.width = cell * cols;
+    c.height = cell * rows;
+    const g = c.getContext('2d');
+    const n = cols * rows;
+    for (let f = 0; f < n; f++) {
+      const t = f / (n - 1), im = g.createImageData(cell, cell);
+      const swell = 1 - (1 - t) ** 3;
+      const radius = heat ? mix(0.42, 0.8, swell) : mix(0.62, 0.85, t);
+      // How thick the smoke is here: its height toward us, 0 at its edge.
+      const thick = (x, y) => {
+        const lumps = billow(x * 2.2 + 20, y * 2.2 + 20 + t * 0.9, t * 1.3 + 5);
+        return radius * (0.6 + 0.6 * lumps) - Math.hypot(x, y * 1.05);
+      };
+      for (let py = 0; py < cell; py++) for (let px = 0; px < cell; px++) {
+        const x = (px + 0.5) / cell * 2 - 1, y = (py + 0.5) / cell * 2 - 1;
+        const d = thick(x, y);
+        // Clear at the cell's border, so no frame bleeds into its neighbour.
+        const inside = 1 - step(0.86, 0.97, Math.max(Math.abs(x), Math.abs(y)));
+        const fade = heat ? 1 - step(0.5, 1, t) : 1 - step(0.15, 1, t);
+        const wisps = billow(x * 3.5 + 40, y * 3.5 + 40, t * 2 + 30);
+        const alpha = step(0, heat ? 0.16 : 0.4, d - (1 - fade) * 0.75 * (1 - wisps)) * inside * mix(0.35, 1, fade) * (t === 1 ? 0 : 1);
+        const e = 0.03;
+        const light = Math.min(1, Math.max(0, 0.5 + 1.1 * ((thick(x + e, y) - thick(x - e, y)) + (thick(x, y + e) - thick(x, y - e))) / (4 * e) * 0.5));
+        const smoke = heat ? mix(26, 104, light) : mix(120, 245, light);
+        // Fire shows in the thick middle, and dies from the outside in.
+        const burn = heat * step(0, 0.6, d * 0.9 + 0.9 * (wisps - 0.6) + 0.62 - 1.55 * t);
+        const flame = [255, mix(70, 235, step(0.35, 1, burn)), mix(12, 150, step(0.7, 1, burn))];
+        const k = (py * cell + px) * 4;
+        for (let i = 0; i < 3; i++) im.data[k + i] = mix(smoke * (heat ? [1, 0.94, 0.9][i] : 1), flame[i], burn);
+        im.data[k + 3] = 255 * alpha;
+      }
+      g.putImageData(im, (f % cols) * cell, Math.floor(f / cols) * cell);
+    }
+    return c.toDataURL('image/png');
+  }, flipbooks[name]);
+  writeFileSync(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
+}
 await browser.close();
-console.log(`${names.length} textures in ${out}`);
+console.log(`${names.length + drawn.length} textures in ${out}`);
