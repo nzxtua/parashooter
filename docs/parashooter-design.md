@@ -1,16 +1,17 @@
 # Parashooter: design
 
-Parashooter is a small portrait Android arcade shooter built on Expo's Exact framework and its optional game engine (Rust gameplay, GPU rendering, Contract UI). It takes the rules of the old fixed-turret paratrooper arcade genre and adds a Combo multiplier, three instant bonuses, and an original look called Lightbox: a night scene made of cut-paper layers, lit by neon. One finger plays the whole game, there is no main menu, and v1 is an APK on a real phone. All art, sound, code, and the name are original; nothing is copied from the 1982 game or any other game.
+Parashooter is a small portrait Android arcade shooter built on Expo's Exact framework and its optional game engine (Rust gameplay, GPU rendering, Contract UI). It takes the rules of the old fixed-turret paratrooper arcade genre and adds a Combo multiplier, four instant bonuses, and an original look called Lightbox: a night scene made of cut-paper layers, lit by neon. One finger plays the whole game, there is no main menu, and v1 is an APK on a real phone. All art, sound, code, and the name are original; nothing is copied from the 1982 game or any other game.
 
 ## Terms
 
 | Term | Definition | Avoid |
 |---|---|---|
 | **Run** | One play, from the first touch until the Turret is destroyed. | match, session |
-| **Wave** | About 40 seconds of rising attack inside a Run, followed by 5 seconds of calm. | level, stage |
+| **Wave** | About 35 seconds of rising attack inside a Run, followed by 5 seconds of calm. | level, stage |
 | **Turret** | The fixed gun at the bottom centre, controlled by the player. | tank, player |
 | **Trooper** | A parachutist dropped by a helicopter. | soldier, enemy |
 | **Landed** | A Trooper who reached the ground alive and stays left or right of the Turret. | leaked, passed |
+| **Last Stand** | The seconds from a storm's start to its charge going off, in which the gunner's mate can still stop it. | final battle, revive |
 | **Combo** | The score multiplier. It grows with consecutive hits and resets on a miss. | streak, chain |
 | **Kill** | An enemy destroyed by the player, whether by a shot, a falling Trooper or a Shockwave. Each enemy is at most one Kill; a Crate is not an enemy. | frag, destroyed |
 | **Crate** | A box on a parachute. Shooting it triggers its bonus at once. | power-up box, loot |
@@ -82,6 +83,8 @@ When four Troopers are Landed on the same side, they storm the Turret and the Ru
 
 The player sees which side is in danger and picks targets accordingly, with no lives display. The weakest axis is risk: on a narrow screen a side may fill too fast, in which case the first Waves slow down.
 
+The storm is not the end by itself. During the Last Stand a finger on the ground of the stormed side has the gunner's mate fire along it; stopping all four clears the side. Each storm in a Run is quicker than the one before, so it saves a mistake, not a Run.
+
 - **B lost** because it removes the left-or-right choice.
 - **C lost** because it needs a lives HUD and drops the side-based tension.
 
@@ -107,13 +110,17 @@ The player can recover, but only through skill, with no new UI. The weakest axis
 - **Bonuses (Q6):** each triggers at once, with no button and no inventory.
   - *Slow-mo*: for 4 seconds everything except the Turret slows down.
   - *Triple shot*: for 6 seconds the Turret fires a fan of three.
+  - *Rapid fire*: for 8 seconds the Turret fires twice as fast.
   - *Shockwave*: a neon ring clears everything in the air. It was rated poor on risk because it can play the game for the player, so make it the rarest drop.
+- **Auto-pause:** putting the game away during a Run opens the pause menu. The Run waits for the player's touch.
 - **Opening (Q8):** the app opens on the live scene with the title, the best score, and "Touch to play". Settings live only in pause. After defeat, one touch restarts.
   - The first Wave teaches: one slow helicopter and a "slide your finger" hint that disappears after the first hit.
   - The third Landed on a side makes that side blink.
 - **HUD (Q9):** the score is large, low-contrast digits behind the clouds. `×N` sits by the barrel. A small pause button sits in a corner.
-- **Difficulty (Q11):** Waves of 40 seconds plus 5 seconds of calm, with no banners. A new sky colour marks a new Wave. Every third Wave brings a plane with a bomb that must be shot down. A missed bomb ends the Run, so a sound and a light marker warn first. Target Run length: 2 to 4 minutes.
-- **Sound (Q12):** a quiet original night pulse. Each Combo level adds a layer, and a miss fades the layers out. Hits trigger haptics. If the synthesis sounds cheap, fall back to effects and ambience only.
+- **Difficulty (Q11):** Waves of 35 seconds plus 5 seconds of calm, with no banners. Each Wave Troopers fall faster; numbers grow more slowly, so the sky stays readable: a typical Run peaks at about 14 Troopers in the air. `logic/tests/balance.rs` holds this: bots of three skills play whole Runs. The night costs them aim, but they never tire or panic, so a real player lasts less; confirm on a phone. Every third Wave brings a plane with a bomb that must be shot down. A missed bomb ends the Run, so a sound and a light marker warn first. Target Run length: 2 to 4 minutes.
+- **Sound (Q12):** a quiet original night pulse. It has four layers: one always plays, and Combo ×2, ×4 and ×6 bring in the others. A miss fades them out. Hits trigger haptics. If the synthesis sounds cheap, fall back to effects and ambience only.
+- **Daily Run:** the date is the seed. Every roll of the attack is made when its helicopter or missile appears, never on what the player did, so the day's attack is the same for all.
+- **Night:** from the second night on foes fly dark, with blinking lights: green for ordinary, red for armoured or able to end the Run.
 - **Records (Q13):** one best score, on the phone only. No account, network, or permission.
 - **Name (Q14):** Parashooter.
 - **Definition of v1 (Q15):** an APK on a physical phone, with balance and frame rate checked there. Google Play comes later.
@@ -160,9 +167,9 @@ Simulation tests worth writing: the fourth Landed on one side ends the Run, whil
 
 - **Framework churn.** Daily changes can break the game. Stay on the pinned commit and upgrade on purpose.
 - **Android builds from Windows.** Exact's scripts contain Windows handling for Android, but this was read, not run. WSL is the fallback; no distribution is installed.
-- **Engine weight.** The engine is built mainly for 3D, so the APK may be larger than a 2D game needs. Measure it at step 2.
+- **Engine weight.** The engine is built mainly for 3D, so the APK is larger than a 2D game needs: 31.9 MB on 2026-12-25, of which 19.7 MB is the engine's libraries and 6.5 MB textures. The APK holds each texture once, as ASTC; the rare Vulkan phone that cannot read ASTC would draw no sprites.
 - **Firing and Combo conflict.** Holding a finger fires continuously and any miss resets Combo, so aiming costs Combo. Prototype this at step 3. Fallbacks: a slower fire rate, or a miss costs one level.
-- **No easy recovery.** Without a bonus that clears Landed, the skill shot is the only way back. If Runs end too soon, slow the early Waves.
+- **No easy recovery.** The skill shot and the Last Stand are the only ways back; no bonus clears Landed. If Runs end too soon, slow the early Waves.
 - **Best-score storage.** Contract's `persist` documents web, Apple, and Linux storage. Android was not named in the part that was read, so confirm it.
 - **Name availability.** "Parashooter" was not checked in Google Play or against trademarks. Check before any public release.
 

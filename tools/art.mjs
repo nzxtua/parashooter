@@ -3,7 +3,7 @@
 // Run: bun tools/art.mjs [name …]   → writes art/textures/*.png (all, or those named)
 // Scenery is painted in daylight colours; the game tints it for the time of day.
 // Neon parts are white masks that the game tints with HDR colours so they bloom.
-import { mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -71,7 +71,21 @@ const rivets = (points, r = 2) => points.map(([x, y]) => `<circle cx="${f1(x)}" 
 const seam = (d, w = 1.4) =>
   `<path fill="none" stroke="#000" stroke-opacity="0.45" stroke-width="${w}" d="${d}"/><path fill="none" stroke="#fff" stroke-opacity="0.18" stroke-width="${w * 0.8}" transform="translate(0.8 1)" d="${d}"/>`;
 
+const inline = (path, type) => `data:${type};base64,${readFileSync(resolve(root, path)).toString('base64')}`;
+
 const art = {
+  // The score popups' glyphs, + then 0 … 9: white, one a cell, tinted by the game.
+  'digits': svg(44 * 11, 60, `
+    <defs><style>@font-face { font-family: Chakra; src: url(${inline('assets/fonts/ChakraPetch-Bold.ttf', 'font/ttf')}); }</style></defs>
+    ${range(11).map((i) => `<text x="${44 * i + 22}" y="47" text-anchor="middle" font-family="Chakra" font-size="52" fill="#fff" stroke="#05101c" stroke-width="6" paint-order="stroke">${i ? i - 1 : '+'}</text>`).join('')}`),
+  // The armoured helicopter: the painted one in dark steel.
+  'heli-armoured': (() => {
+    const [w, h] = [readFileSync(resolve(out, 'heli.png')).readUInt32BE(16), readFileSync(resolve(out, 'heli.png')).readUInt32BE(20)];
+    return svg(w, h, `<image href="${inline('art/textures/heli.png', 'image/png')}" width="${w}" height="${h}" style="filter: grayscale(1) brightness(0.62) contrast(1.35) sepia(0.35) hue-rotate(-38deg) saturate(2.2)"/>`);
+  })(),
+  // A diving Shahed, facing left: nose down 23°, 47° and 70°, one a square cell.
+  'shahed-dive': svg(336 * 3, 336, range(3).map((i) => `
+    <image href="${inline('art/textures/shahed.png', 'image/png')}" x="${336 * i + 8}" y="89" width="320" height="158" transform="rotate(${-[23, 47, 70][i]} ${336 * i + 168} 168)"/>`).join('')),
   // The horizon glow, a white ramp the game tints with the time of day. Its
   // foot, behind the ground, stays clear: the sampler wraps it onto the top.
   'sky': svg(64, 512, `
@@ -136,6 +150,7 @@ for (const name of names) {
   const [, w, h] = source.match(/width="(\d+)" height="(\d+)"/);
   await page.setViewportSize({ width: +w, height: +h });
   await page.setContent(`<html><body style="margin:0;background:transparent">${source}</body></html>`);
+  await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: resolve(out, `${name}.png`), omitBackground: true, clip: { x: 0, y: 0, width: +w, height: +h } });
 }
 await browser.close();

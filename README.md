@@ -27,13 +27,19 @@ Touch anywhere and slide. The turret aims at your finger and fires while it is d
 
 | | |
 |---|---|
-| **Helicopter** | 20 points. It drops one trooper, or now and then a Crate. |
+| **Helicopter** | 20 points. It drops one to three troopers, or now and then a Crate. |
+| **Armoured helicopter** | From Wave 3, dark steel with a red light. It takes three hits and is worth 60. |
 | **Trooper** | 10 points. Shoot him before he lands. |
 | **Skill shot** | Shoot a parachute: it tears, the trooper plummets, and if he hits a landed trooper he crushes him for 30. |
-| **Landed troopers** | Four on one side and they storm the turret: they run to it, plant a charge and blow it up. |
+| **Landed troopers** | Four on one side and they storm the turret. The pips at the edge count them. |
+| **Last Stand** | In a storm, move your finger to the ground on that side: your gunner's mate fires along it. Stop all four before their charge blows and the side is clear. Each storm in a Run is quicker than the last. |
 | **Combo** | Consecutive hits multiply your score, up to ×8. A miss resets it. Holding fire through a kill does not. |
 | **Ammo** | 50 rounds. Empty, and the gun reloads while a gauge fills beside it. |
-| **Waves** | 40 seconds of rising attack, then 5 of calm. Every third Wave a fighter jet crosses the sky with a bomb for you. Shoot the bomb. |
+| **Missiles** | From Wave 2 cruise missiles, rockets and Shahed drones cross the sky for points. From Wave 4 the Shahed dives on you: shoot it down. |
+| **Quadcopter** | From Wave 3. It hovers over the turret and drops a bomb. |
+| **Waves** | 35 seconds of rising attack, then 5 of calm. Troopers fall faster each Wave. Every third Wave a fighter jet crosses the sky with a bomb for you. Shoot the bomb. |
+| **Night** | From the second night on, foes fly dark. Their lights blink, and your tracers and explosions light them up. |
+| **Daily Run** | One sky a day, the same attack for everyone who plays it. |
 
 ### Crates
 
@@ -43,6 +49,7 @@ A Crate falls on a parachute. Shoot it open, or let it land: a soldier runs out 
 |---|---|
 | Hourglass | **Slow-mo**: the sky slows to 40% for 4 seconds. |
 | Three arrows | **Triple shot**: a fan of three for 6 seconds. |
+| Chevrons | **Rapid fire**: twice the rate for 8 seconds. |
 | Radar | **Shockwave**: clears everything in the air. The rarest. |
 
 ## What it looks like
@@ -51,7 +58,8 @@ A semi-realistic painted world with a full day and night. One cycle lasts three 
 
 <p align="center">
   <img src="docs/screenshots/title.png" width="30%" alt="Title screen">
-  <img src="docs/screenshots/game-over.png" width="30%" alt="The turret destroyed by the storm">
+  <img src="docs/screenshots/last-stand.png" width="30%" alt="Last Stand: the gunner's mate holds the stormed side">
+  <img src="docs/screenshots/game-over.png" width="30%" alt="The end of a Run: what brought the turret down, the score and the kills">
 </p>
 
 - **Sky**: zenith and horizon colours blend between night, dawn, day and dusk. The sun and moon cross on arcs, and the stars fade in and out.
@@ -59,7 +67,8 @@ A semi-realistic painted world with a full day and night. One cycle lasts three 
 - **Parallax**: the layers shift against the **tilt of the phone**, deeper layers more.
 - **Machines**: a Ka-50 style helicopter with coaxial rotors and a twin-tail fighter with a flickering afterburner.
 - **Effects**: slim tracers with glowing trails, fireballs with smoke and falling debris, torn canopies that flutter, and neon bloom.
-- **HUD**: Chakra Petch type, glass panels with neon edges, a rolling score, a pop on every Combo level, and a live reload gauge.
+- **HUD**: Chakra Petch type, glass panels with neon edges, a rolling score, a pop on every Combo level, a live reload gauge, and a bar for each bonus that is running.
+- **Music**: a night pulse that gains a layer as Combo grows and loses them on a miss.
 
 ## Build and run
 
@@ -67,10 +76,14 @@ You need [Bun](https://bun.sh), a Rust toolchain and the Android SDK. The first 
 
 ```sh
 bun exact.mjs test-rust        # gameplay tests and determinism lints
-bun exact.mjs test web         # the title-to-first-touch test, in a browser
+bun exact.mjs test web         # the menus, HUD and auto-pause, in a browser
 bun exact.mjs web              # play it in a browser
 bun exact.mjs android --release --run   # build the APK and install it on a connected phone
 ```
+
+The Android build needs JDK 17 or newer: set `JAVA_HOME`, for example to the `jbr` folder of Android Studio.
+
+Two fixes in the Exact checkout are not upstream yet. Without the first, the web game crashes when its tab is hidden, and the auto-pause test fails. Without the second, the APK is 20 MB larger.
 
 Drive the game as a player would and take a screenshot:
 
@@ -84,12 +97,14 @@ bun exact.mjs agent web "tap play" "clock +3000" "tap world down" "clock +1100" 
 |---|---|
 | `logic/src/lib.rs` | All gameplay: the turret, shots, Waves, Combo, bonuses, the storm, the day and night |
 | `logic/tests/sim.rs` | Hostless simulation tests |
+| `logic/tests/balance.rs` | Bots of different skill that hold the difficulty to its target |
 | `app.contract` | The title, HUD, pause and game-over screens (Contract) |
 | `data/`, `strings/` | The device-motion grant that tilt needs |
 | `art/source/` | The painted sprites, on flat magenta |
 | `art/textures/` | The baked game textures |
 | `tools/cutout.mjs` | Cuts the sprites out of their magenta, builds the gun's frames, the ground and the moon |
-| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate and gauge |
+| `tools/art.mjs` | Draws the hand-built art: sky, stars, sun, parachutes, rotor, crate, gauge, score glyphs, the armoured helicopter and the Shahed's dive |
+| `tools/sounds` | Synthesizes the effects and the four layers of the music |
 | `docs/parashooter-design.md` | The design and the decisions behind it |
 
 Regenerate the art with `bun tools/cutout.mjs` and `bun tools/art.mjs`.

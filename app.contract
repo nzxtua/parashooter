@@ -43,7 +43,15 @@ shape Hud
   wave: number
   ammo: number
   reload: number
-  storm: bool
+  // The side being stormed, -1 left or 1 right, or 0.
+  storm: number
+  // The Turret has fallen; the Run is about to end.
+  down: bool
+  // Landed on each side.
+  left: number
+  right: number
+  // What brought the Turret down: storm, bomb or shahed.
+  cause: string
   over: bool
   spree: number
   spreeId: number
@@ -53,6 +61,15 @@ fn count(xs: number[], i: number): number = match xs.at(i) { case some(n) => n, 
 
 shape Viewport
   gpuTier: string
+
+shape Page
+  visibilityState: string
+
+// `seed` is drawn once a launch.
+shape Time
+  epochAtZero: number
+  utcOffset: number
+  seed: number
 
 component Parashooter
   state playing = false
@@ -66,6 +83,9 @@ component Parashooter
   state masterOn = true persist
   state sfxOn = true persist
   state voiceOn = true persist
+  state music = 0.6 persist
+  state musicOn = true persist
+  state shake = true persist
   state haptics = true persist
   state stickers = true persist
   // "", "full" or "lite": the player's, once chosen. Until then a weak GPU
@@ -78,10 +98,28 @@ component Parashooter
   state recordsTab = "runs"
   // Kills of every Run kept, by kind in the order of `foes`.
   state totals: number[] = [0, 0, 0, 0, 0, 0, 0, 0] persist
+  // Hints go once the player has done what they teach.
+  state knowsFire = false persist
+  state knowsCrush = false persist
+  // The parachute hint has had its seconds in this launch.
+  state crushHinted = false
+  // The daily Run: one seed a day, the same attack for everyone.
+  state daily = false
+  // The local day a daily Run began, as a number: 20261225.
+  state day = 0
+  // The day of the best daily score kept, and that score.
+  state dailyDay = 0 persist
+  state dailyBest = 0 persist
   // This Run's place on the table (0 is the top), or -1 off it.
   state placed = -1
   resource hud = exactSurface("world") as shape Hud
   resource viewport = exactViewport() as shape Viewport
+  resource page = exactPage() as shape Page
+  resource time = exactTime() as shape Time
+  derive seed = daily ? day : time.seed + run
+  derive crushHint = playing and not paused and not settings and not hud.down and not hud.over and knowsFire and not knowsCrush and not crushHinted and hud.storm == 0 and hud.combo <= 1 and hud.left + hud.right > 0
+  derive bestToday = dailyDay == day ? dailyBest : 0
+  derive causeText = match hud.cause { case "bomb" => "BOMBED", case "shahed" => "SHAHED STRIKE", else => "OVERRUN" }
   derive lite = graphics == "lite" or (graphics == "" and viewport.gpuTier == "low")
   derive foes = ["trooper", "heli", "cruise", "rocket", "shahed", "quad", "bomb", "bomber"]
   derive foeNames = ["TROOPER", "HELICOPTER", "CRUISE MISSILE", "ROCKET", "SHAHED DRONE", "QUADCOPTER", "BOMB", "BOMBER"]
@@ -95,6 +133,27 @@ component Parashooter
   // Without the sensor, or the permission the web asks for, the scenery holds still.
   mutation asked as shape MotionStatus
   mutation tilt as shape SensorInput
+
+  // Put the game away and it waits on the pause menu, not in the fight.
+  task away when page.visibilityState == "hidden" key=true
+    change(leave)
+  action leave
+    if playing and not paused and not hud.over
+      paused = true
+      send tilt = stopSensorInput(surface="world", sensor="gravity")
+
+  task hinted when crushHint key=true
+    after(6000, endCrushHint)
+  action endCrushHint
+    crushHinted = true
+
+  action playDaily
+    let today = match parseNumber(formatDate(time.epochAtZero + performanceNow(), time.utcOffset, "iso").replaceAll("-", "")) { case some(n) => n, case none => 0 }
+    day = today
+    daily = true
+    playing = true
+    send asked = requestMotionPermission()
+    send tilt = startSensorInput(surface="world", sensor="gravity", frequency=60, referenceFrame="screen")
 
   action play
     playing = true
@@ -120,6 +179,12 @@ component Parashooter
     sfx = value
   action setVoice(value: number)
     voice = value
+  action setMusic(value: number)
+    music = value
+  action setMusicOn(on: bool)
+    musicOn = on
+  action setShake(on: bool)
+    shake = on
   action setMasterOn(on: bool)
     masterOn = on
   action setSfxOn(on: bool)
@@ -143,12 +208,12 @@ component Parashooter
 
   // The world's presentation events: a haptic kind to play, or the Run's end.
   action heard(text: string)
-    if text == "over" and hud.score > 0
-      let entry = hud.score * 1000 + min(hud.wave, 999)
-      let rank = records.filter(r => r >= entry).length
-      records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
-      placed = rank < 10 ? rank : -1
-      totals = [0, 1, 2, 3, 4, 5, 6, 7].map(i => count(totals, i) + count(hud.kills, i))
+    if text == "learned:fire"
+      knowsFire = true
+    if text == "learned:crush"
+      knowsCrush = true
+    if text == "over"
+      bank()
     if haptics and text == "haptic:heavy"
       haptic("impact-heavy")
     if haptics and text == "haptic:medium"
@@ -156,16 +221,30 @@ component Parashooter
     if haptics and text == "haptic:light"
       haptic("impact-light")
 
+  // Keep what the Run scored: a daily one against the day's best only, since
+  // the same attack can be played over and learned.
+  action bank
+    if hud.score > 0
+      totals = [0, 1, 2, 3, 4, 5, 6, 7].map(i => count(totals, i) + count(hud.kills, i))
+      if daily
+        dailyBest = max(bestToday, hud.score)
+        dailyDay = day
+      else
+        let entry = hud.score * 1000 + min(hud.wave, 999)
+        let rank = records.filter(r => r >= entry).length
+        records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
+        placed = rank < 10 ? rank : -1
+
   // Leave the Run for the title; what it scored still goes on the table.
   action quit
-    if hud.score > 0
-      let entry = hud.score * 1000 + min(hud.wave, 999)
-      let rank = records.filter(r => r >= entry).length
-      records = sortBy(records.concat([entry]), r => r, "desc").slice(0, 10)
-      placed = rank < 10 ? rank : -1
-      totals = [0, 1, 2, 3, 4, 5, 6, 7].map(i => count(totals, i) + count(hud.kills, i))
+    bank()
+    toTitle()
+
+  action toTitle
     playing = false
     paused = false
+    daily = false
+    placed = -1
     run = run + 1
     send tilt = stopSensorInput(surface="world", sensor="gravity")
 
@@ -178,7 +257,7 @@ component Parashooter
   view
     main width="100%" height="100%" background-color="#070b1f" color="#e8f4ff" font-family="Chakra Petch" orientationlock="portrait"
       // The world is mounted, paused, behind the title, so the renderer is warm at the first touch.
-      canvas surface=world(seed=run, paused=(paused or settings or not playing), master=(masterOn ? master : 0), sfx=(sfxOn ? sfx : 0), voice=(voiceOn ? voice : 0), lite=lite) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
+      canvas surface=world(seed=seed, attempt=run, music=(musicOn ? music : 0), shake=shake, paused=(paused or settings or not playing), master=(masterOn ? master : 0), sfx=(sfxOn ? sfx : 0), voice=(voiceOn ? voice : 0), lite=lite) message=heard testId="world" aria-label="Game" width="100%" height="100%" position="relative"
         if playing and not hud.over
           row position="absolute" top=0 left=0 right=0 padding=16 align-items="flex-start" justify-content="space-between" pointer-events="none"
             column gap=2 padding="8px 14px" border-radius=4 background-color="#05101c8c" border-left="3px solid #5ff2ff"
@@ -201,7 +280,7 @@ component Parashooter
             else
               text `${hud.ammo}` testId="ammo" font-size=24 font-weight=700 font-variant-numeric="tabular-nums" color=(hud.ammo <= 10 ? "#ff7a6a" : "#e8f4ff")
               text "/50" font-size=13 font-weight=600 color="#7fb4c8"
-          if stickers and hud.spree > 0
+          if stickers and hud.spree > 0 and hud.storm == 0
             // Keyed by the count shown, so each new level pops in afresh.
             for id in [hud.spreeId] key=id
               column position="absolute" left=0 right=0 top="13%" align-items="center" gap=6 pointer-events="none" testId="spree" animation="callout 1400ms cubic-bezier(.22,1,.36,1) forwards"
@@ -216,16 +295,36 @@ component Parashooter
                     text spreeText testId="spree-text" position="relative" font-size=(18 + 2 * hud.spree) font-weight=700 letter-spacing=5 color="#f4fbff" white-space="nowrap"
                   box width=40 height=2 background-image=`linear-gradient(90deg, ${spreeColor}, ${spreeColor}00)` animation="wingR 380ms cubic-bezier(.22,1,.36,1) both"
                 text `${spreeKills} CONFIRMED` font-size=10 font-weight=600 letter-spacing=4 color=spreeColor
-          if hud.storm
-            row position="absolute" left=0 right=0 top="18%" justify-content="center" pointer-events="none"
-              row padding="8px 16px" border-radius=4 background-color="#05101cc0" border-left="3px solid #ff5a4a" border-right="3px solid #ff5a4a"
-                text "⚠ TURRET UNDER ATTACK" testId="storm" animation="blink 300ms ease-in-out infinite alternate" font-size=16 font-weight=700 letter-spacing=3 color="#ff6b5a" text-shadow="0 0 12px #ff3b3b"
+          // Landed on each side: the fourth brings the storm.
+          for side in [-1, 1] key=side
+            if (side < 0 ? hud.left : hud.right) > 0 and hud.storm != side
+              row position="absolute" left=0 right=0 bottom="15%" padding="0 16px" justify-content=(side < 0 ? "flex-start" : "flex-end") pointer-events="none"
+                row gap=4 padding="6px 8px" border-radius=4 background-color="#05101c8c" testId=(side < 0 ? "landed-left" : "landed-right") role="img" aria-label=`${min(side < 0 ? hud.left : hud.right, 4)} of 4 landed ${side < 0 ? "left" : "right"}`
+                  for i in [1, 2, 3, 4] key=i
+                    box width=8 height=12 border-radius=1 background-color=(i > (side < 0 ? hud.left : hud.right) ? "#e8f4ff26" : ((side < 0 ? hud.left : hud.right) >= 3 ? "#ff5a4a" : "#ffb86b"))
+          if hud.storm != 0
+            column position="absolute" left=0 right=0 top="18%" align-items="center" pointer-events="none"
+              column align-items="center" gap=4 padding="8px 16px" border-radius=4 background-color="#05101cc0" border-left="3px solid #ff5a4a" border-right="3px solid #ff5a4a"
+                text "⚠ LAST STAND" testId="storm" animation="blink 300ms ease-in-out infinite alternate" font-size=18 font-weight=700 letter-spacing=4 color="#ff6b5a"
+                text (hud.storm < 0 ? "◀ AIM AT THE GROUND" : "AIM AT THE GROUND ▶") testId="storm-side" font-size=12 font-weight=600 letter-spacing=3 color="#ffd7a8"
+          else if not knowsFire
+            row position="absolute" left=0 right=0 bottom="27%" justify-content="center" pointer-events="none"
+              text "HOLD TO FIRE · SLIDE TO AIM" testId="hint-fire" animation="blink 900ms ease-in-out infinite alternate" font-size=13 font-weight=700 letter-spacing=3 color="#ffd7a8" padding="6px 12px" border-radius=4 background-color="#05101cc0"
+          else if crushHint
+            column position="absolute" left=0 right=0 bottom="27%" align-items="center" pointer-events="none"
+              text "TEAR A CHUTE: DROP HIM ON THE LANDED" testId="hint-crush" animation="rise 400ms ease-out" font-size=11 font-weight=700 letter-spacing=2 white-space="nowrap" color="#ffd7a8" padding="6px 12px" border-radius=4 background-color="#05101cc0"
         if not playing
           button press=play autofocus testId="play" aria-label="Touch to play" position="absolute" inset=0 background-color="#070b1f66"
             column align-items="center" gap=14 animation="rise 600ms ease-out"
               text "PARASHOOTER" font-size=42 font-weight=700 letter-spacing=6 color="#e8f4ff" text-shadow="0 0 18px #5ff2ff88"
               text "HOLD THE SKY" font-size=13 font-weight=600 letter-spacing=8 color="#7fb4c8"
               text "TOUCH TO DEPLOY" animation="blink 700ms ease-in-out infinite alternate" font-size=16 font-weight=700 letter-spacing=4 color="#ffb86b"
+        if not playing
+          row position="absolute" left=0 right=0 bottom="17%" justify-content="center" pointer-events="none"
+            button press=playDaily testId="title-daily" aria-label="Play the daily Run" min-height=48 padding="8px 20px" border-radius=4 background-color="#05101cc0" border="1px solid #5ff2ff66" pointer-events="auto"
+              column align-items="center" gap=2
+                text "DAILY RUN" font-size=14 font-weight=700 letter-spacing=4 color="#5ff2ff"
+                text "ONE SKY A DAY, THE SAME FOR ALL" font-size=9 font-weight=600 letter-spacing=2 color="#7fb4c8"
         if not playing
           button press=openRecords testId="title-records" aria-label="Records" position="absolute" top=16 left=16 height=48 padding="0 14px" border-radius=4 background-color="#05101c8c" border="1px solid #ffb86b66"
             row gap=8 align-items="center"
@@ -248,7 +347,7 @@ component Parashooter
                 text "QUIT TO TITLE" font-size=13 font-weight=700 letter-spacing=4 color="#ff8a7a"
         if settings
           column position="absolute" inset=0 align-items="center" justify-content="center" background-color="#070b1fd9" testId="settings-panel"
-            column gap=18 width="86%" max-width=360 padding=22 border-radius=6 background-color="#0b1830" border="1px solid #5ff2ff44" animation="rise 250ms ease-out"
+            column gap=14 width="86%" max-width=360 padding=20 border-radius=6 background-color="#0b1830" border="1px solid #5ff2ff44" animation="rise 250ms ease-out"
               text "SETTINGS" font-size=18 font-weight=700 letter-spacing=6 color="#e8f4ff"
               column gap=6
                 row justify-content="space-between" align-items="center"
@@ -271,6 +370,16 @@ component Parashooter
                     text "ANNOUNCER" font-size=12 font-weight=600 letter-spacing=3 color=(voiceOn ? "#7fb4c8" : "#7fb4c866")
                   text (voiceOn ? `${round(voice * 100)}` : "OFF") font-size=12 font-weight=700 color=(voiceOn ? "#e8f4ff" : "#e8f4ff66") font-variant-numeric="tabular-nums"
                 input type="range" min=0 max=1 step=0.05 value=voice input=setVoice disabled=(not voiceOn) opacity=(voiceOn ? 1 : 0.35) aria-label="Announcer volume" testId="voice" accent-color="#5ff2ff" width="100%"
+              column gap=6
+                row justify-content="space-between" align-items="center"
+                  row gap=10 align-items="center"
+                    input type="checkbox" checked=musicOn change=setMusicOn aria-label="Music on" testId="music-on" accent-color="#5ff2ff"
+                    text "MUSIC" font-size=12 font-weight=600 letter-spacing=3 color=(musicOn ? "#7fb4c8" : "#7fb4c866")
+                  text (musicOn ? `${round(music * 100)}` : "OFF") font-size=12 font-weight=700 color=(musicOn ? "#e8f4ff" : "#e8f4ff66") font-variant-numeric="tabular-nums"
+                input type="range" min=0 max=1 step=0.05 value=music input=setMusic disabled=(not musicOn) opacity=(musicOn ? 1 : 0.35) aria-label="Music volume" testId="music" accent-color="#5ff2ff" width="100%"
+              row justify-content="space-between" align-items="center"
+                text "SCREEN SHAKE" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
+                input type="checkbox" checked=shake change=setShake aria-label="Screen shake" testId="shake" accent-color="#5ff2ff"
               row justify-content="space-between" align-items="center"
                 text "HAPTICS" font-size=12 font-weight=600 letter-spacing=3 color="#7fb4c8"
                 input type="checkbox" checked=haptics change=setHaptics aria-label="Haptics" testId="haptics" accent-color="#5ff2ff"
@@ -323,9 +432,11 @@ component Parashooter
         if playing and hud.over
           button press=again autofocus testId="again" aria-label="Touch to play again" position="absolute" inset=0 background-color="#070b1fcc"
             column align-items="center" gap=12 animation="rise 500ms ease-out"
-              text "TURRET DOWN" font-size=18 font-weight=700 letter-spacing=6 color="#ff5a4a" text-shadow="0 0 12px #ff3b3b"
+              text causeText testId="cause" font-size=18 font-weight=700 letter-spacing=6 color="#ff5a4a" text-shadow="0 0 12px #ff3b3b"
               text `${hud.score}` testId="final-score" font-size=68 font-weight=700 font-variant-numeric="tabular-nums" text-shadow="0 0 20px #5ff2ff88"
-              if placed == 0
+              if daily
+                text `DAILY · BEST TODAY ${bestToday}` testId="daily-best" font-size=13 font-weight=700 letter-spacing=3 color="#5ff2ff"
+              else if placed == 0
                 text "★ NEW RECORD" testId="new-record" animation="pop 400ms ease-out" font-size=16 font-weight=700 letter-spacing=4 color="#ffd7a8" text-shadow="0 0 12px #ffb86b"
               else
                 text (placed > 0 ? `#${placed + 1} ON THE BOARD · BEST ${best}` : `BEST ${best}`) font-size=12 font-weight=600 letter-spacing=3 color="#c8a07f"
@@ -338,3 +449,6 @@ component Parashooter
                         image `assets/foes/${match foes.at(line + col) { case some(f) => f, case none => "bomb" }}.png` width=52 height=30 object-fit="contain" aria-hidden=true
                         text `${count(hud.kills, line + col)}` font-size=14 font-weight=700 color="#e8f4ff" font-variant-numeric="tabular-nums"
               text "TOUCH TO PLAY AGAIN" animation="blink 700ms ease-in-out infinite alternate" font-size=15 font-weight=700 letter-spacing=4 color="#ffb86b"
+          button press=toTitle testId="to-title" aria-label="Back to the title" position="absolute" top=16 left=16 height=48 padding="0 14px" border-radius=4 background-color="#05101c8c" border="1px solid #5ff2ff66"
+            row height="100%" align-items="center"
+              text "◀ TITLE" font-size=13 font-weight=700 letter-spacing=2 color="#5ff2ff"

@@ -48,3 +48,36 @@ test "the kills tab lists every kind at zero before any Run"
   expect tree has "kills-7"
   tap "tab-runs"
   expect tree has "records-empty"
+
+test "the daily Run plays the day's seed, again and again"
+  epoch "2026-12-25T09:30:00Z"
+  tap "title-daily"
+  clock +500
+  expect state day == 20261225
+  expect state seed == 20261225
+  expect text "score" == "0"
+  tap "pause"
+  tap "quit"
+  expect state daily == false
+
+test "putting the game away pauses the Run"
+  tap "play"
+  clock +500
+  expect tree missing "pause-menu"
+  prefer visibility-state hidden
+  expect tree has "pause-menu"
+
+test "the first Run hints how to fire"
+  tap "play"
+  clock +500
+  expect tree has "hint-fire"
+
+test "a finished daily Run leads back to the title"
+  epoch "2026-12-25T09:30:00Z"
+  tap "title-daily"
+  clock +60000
+  expect tree has "again"
+  expect tree has "daily-best"
+  tap "to-title"
+  expect tree has "play"
+  expect state daily == false

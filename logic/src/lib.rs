@@ -15,28 +15,55 @@ pub struct Options {
     pub sfx: f64,
     #[live]
     pub voice: f64,
+    #[live]
+    pub music: f64,
+    /// Whether explosions shake the view.
+    #[live]
+    pub shake: bool,
     /// Lite graphics, for weak GPUs: see `graphics`.
     #[live]
     pub lite: bool,
+    /// Restarts the world too: a daily Run is played again on the same seed.
+    pub attempt: u64,
 }
 
 /// World units from the bottom of the screen to the top.
 pub const VIEW_HEIGHT: f32 = 20.0;
 pub const GROUND_Y: f32 = 1.6;
-/// Landed Troopers on one side that storm the Turret: they run to it,
-/// mine it and blow it up, which ends the Run.
+/// Landed Troopers on one side that storm the Turret: they advance on it,
+/// mine it and blow it up, which ends the Run, unless the Last Stand stops them.
 pub const STORM: u32 = 4;
 /// Where stormers stop and plant the charge, either side of the Turret.
 const STORM_X: f32 = 1.3;
 const RUN_SPEED: f32 = 1.8;
+/// The charge's fuse.
 const PLANT_S: f32 = 1.2;
+/// The Last Stand: stormers raise their rifles this long, then advance at this
+/// speed; each stand in a Run after the first is this much quicker.
+const RALLY_S: f32 = 0.7;
+const STORM_SPEED: f32 = 0.8;
+const STORM_HASTE: f32 = 0.5;
+/// Rounds that stop a stormer, and how far each knocks him back.
+const STORMER_HITS: u32 = 2;
+const KNOCK_X: f32 = 0.12;
+/// A finger below this height on the stormed side has the guard fire along
+/// the ground; anywhere else the gun keeps firing at the sky.
+const LOW_Y: f32 = GROUND_Y + 3.0;
+/// The guard's rifle muzzle, from the Turret's middle and the ground.
+const RIFLE_X: f32 = 1.15;
+const RIFLE_Y: f32 = GROUND_Y + 0.55;
 /// Landed Troopers wait in line beside the Turret: the first slot's distance
 /// from the pivot, the gap between slots, and the pause to get up after landing.
-const QUEUE_X: f32 = STORM_X + 0.5;
-const QUEUE_GAP: f32 = 0.55;
+const QUEUE_X: f32 = STORM_X + 1.3;
+const QUEUE_GAP: f32 = 0.5;
 const GET_UP_S: f32 = 0.35;
-/// From the blast to the end of the Run.
-const BLAST_S: f32 = 0.9;
+/// From the Turret's fall to the end of the Run, and the world's pace in it.
+const DOWN_S: f32 = 1.2;
+const DOWN_PACE: f32 = 0.25;
+/// A big kill holds the world still this long.
+const FREEZE_S: f32 = 0.07;
+/// The view shakes this long after a blast.
+const SHAKE_S: f32 = 0.45;
 /// tools/booms.mjs stores the explosions this much quieter, so they don't clip.
 const BOOM_HEADROOM: f32 = 2.0;
 /// From the pivot to the barrels' tips.
@@ -86,11 +113,36 @@ const SHOTS_PER_S: u32 = 4;
 const RAPID_PER_S: u32 = 8;
 const RAPID_S: f32 = 8.0;
 const HELI_SPEED: f32 = 2.4;
+/// How fast Troopers come down: quicker each Wave, up to a limit. Speed, more
+/// than numbers, is what makes a Wave harder, so the sky stays readable.
 const FALL_SPEED: f32 = 1.8;
+const FALL_GROWTH: f32 = 0.38;
+const FALL_GROWTH_MAX: f32 = 2.0;
+pub fn fall_speed(wave: u32) -> f32 {
+    FALL_SPEED * (1.0 + (FALL_GROWTH * wave.saturating_sub(1) as f32).min(FALL_GROWTH_MAX))
+}
 /// Helicopters enter and leave out of sight on the widest phone.
 const OFFSCREEN_X: f32 = 8.0;
 /// Where Troopers may drop: clear of the Turret, and visible on a 21:9 phone.
-const DROP_X: std::ops::Range<f32> = 1.4..3.8;
+/// One helicopter's drops each take a lane of their own.
+const LANES: [f32; 6] = [-3.5, -2.55, -1.6, 1.6, 2.55, 3.5];
+const LANE_SWAY: f32 = 0.2;
+/// Seconds between helicopters as the first Wave opens, how each Wave shortens
+/// them, and the shortest.
+const HELI_GAP_S: f32 = 1.9;
+const HELI_GAP_SHRINK: f32 = 0.85;
+const HELI_GAP_MIN_S: f32 = 1.0;
+/// Troopers a helicopter carries: one in the first Wave, this many more on
+/// average each Wave, up to `LOAD_MAX`.
+const LOAD_GROWTH: f32 = 0.5;
+pub const LOAD_MAX: usize = 3;
+/// Armoured helicopters come from this Wave on, this often and this much
+/// oftener each Wave, and take this many hits.
+const ARMOUR_FROM_WAVE: u32 = 3;
+const ARMOUR_CHANCE: f32 = 0.15;
+const ARMOUR_GROWTH: f32 = 0.1;
+const ARMOUR_CHANCE_MAX: f32 = 0.6;
+pub const ARMOUR_HITS: u32 = 3;
 /// A Trooper's centre when standing.
 const STAND: f32 = 0.425;
 /// A Trooper without a parachute drops like a stone.
@@ -101,7 +153,7 @@ const CRUSH_X: f32 = 0.5;
 const COMBO_STEP: u32 = 3;
 const COMBO_MAX: u32 = 8;
 /// A Wave of rising attack, then a calm with no new helicopters.
-pub const WAVE_S: f32 = 40.0;
+pub const WAVE_S: f32 = 35.0;
 pub const CALM_S: f32 = 5.0;
 /// The time of day: phase in the day, sky overhead, horizon glow,
 /// the light on the world, and how bright the stars are.
@@ -159,7 +211,19 @@ const MISSILES: [MissileKind; 3] = [
     MissileKind { foe: Foe::Rocket, art: "rocket.tex", size: [1.8, 0.33], speed: 6.4, points: 40, jet: true, sound: "jet" },
     MissileKind { foe: Foe::Shahed, art: "shahed.tex", size: [1.2, 0.59], speed: 2.6, points: 20, jet: false, sound: "moped" },
 ];
-/// Quadcopters come from this Wave on, one at a time: each flies over the
+/// From this Wave a Shahed dives on the Turret instead of passing, from at
+/// least this high, down this steep line at this speed.
+const DIVE_FROM_WAVE: u32 = 4;
+const DIVE_Y: f32 = 11.5;
+const DIVE_DEG: f32 = 70.0;
+const DIVE_SPEED: f32 = 3.4;
+const DIVE_POINTS: u32 = 40;
+/// shahed-dive.tex: the nose going down, a square cell a step, and its side in
+/// texels and in world units.
+const DIVE_CELLS: u32 = 3;
+const DIVE_CELL: u16 = 336;
+const DIVE_CELL_U: f32 = 1.2 * 336.0 / 320.0;
+/// Quadcopters come from this Wave on: each flies over the
 /// Turret, hovers, and drops a small bomb.
 const QUAD_FROM_WAVE: u32 = 3;
 const QUAD_GAP_S: std::ops::Range<f32> = 14.0..20.0;
@@ -188,6 +252,19 @@ const FIREBALL_S: f32 = 0.45;
 /// Shots fired up to this long after a hit cannot miss: holding fire
 /// through a kill, then moving on, keeps Combo.
 const GRACE_S: f32 = 0.35;
+/// The night's cover: foes go dark, and only gunfire and blasts light them. It
+/// starts with the second night, so nobody learns the game in the dark.
+const COVER: f32 = 0.7;
+const COVER_FROM_S: f32 = 60.0;
+/// How far a tracer and a full-size fireball light the sky.
+const SHOT_LIGHT: f32 = 2.4;
+const FIRE_LIGHT: f32 = 3.0;
+/// A score popup's life, its glyphs' size, and their cell in digits.tex.
+const POPUP_S: f32 = 0.8;
+const GLYPH: [f32; 2] = [0.28, 0.38];
+const GLYPH_CELL: [u16; 2] = [44, 60];
+/// The music's layers, and the Combo that brings each in.
+const TRACKS: [(&str, u32); 4] = [("music-pulse", 1), ("music-arp", 2), ("music-pad", 4), ("music-lead", 6)];
 /// Kills this close together make a Spree; its levels start at these counts.
 const SPREE_GAP_S: f32 = 1.5;
 const SPREE: [u32; 6] = [2, 3, 5, 7, 10, 15];
@@ -202,12 +279,21 @@ const STICKER_S: f32 = 1.3;
 pub struct Shot {
     pub velocity: Vec3,
     pub fired: u64,
+    /// The guard's, along the ground: it hits only stormers and never breaks Combo.
+    pub low: bool,
 }
 #[derive(Default, Component)]
 pub struct Heli {
     pub velocity_x: f32,
-    pub drop_x: f32,
-    pub dropped: bool,
+    /// Where it drops, in its order of flight; the first `load` are used.
+    pub drops: [f32; LOAD_MAX],
+    pub load: u32,
+    pub dropped: u32,
+    /// Its first drop is a Crate with this bonus.
+    pub cargo: Option<Bonus>,
+    pub armoured: bool,
+    /// Hits its armour still takes before the one that downs it.
+    pub armour: u32,
 }
 #[derive(Default, Component)]
 pub struct Trooper {
@@ -217,6 +303,8 @@ pub struct Trooper {
     pub falling_since: u64,
     /// When it touched down, for the landing's squash.
     pub landed_at: u64,
+    /// The guard's rounds it has taken.
+    pub wounds: u32,
     /// Offsets its swing under the canopy from its neighbours'.
     pub phase: f32,
 }
@@ -230,6 +318,8 @@ pub struct Gait {
     pub facing: f32,
     pub last_x: f32,
     pub phase: f32,
+    /// Standing, it faces away from the Turret, as the guard does.
+    pub outward: bool,
 }
 /// One part of a Landed Trooper's puppet, posed every tick by `gait`.
 #[derive(Default, Component)]
@@ -290,6 +380,36 @@ pub struct Afterburner;
 /// The stormers' blinking charge at the Turret's foot.
 #[derive(Default, Component)]
 pub struct Charge;
+/// The gunner's mate, who holds the stormed side with his rifle.
+#[derive(Default, Component)]
+pub struct Guard;
+/// A foe's picture, dark in the night's cover until something lights it.
+#[derive(Default, Component)]
+pub struct Cover;
+/// A blinking light on a foe, so it can be found in the dark.
+#[derive(Default, Component)]
+pub struct Beacon {
+    pub color: [f32; 3],
+    pub phase: f32,
+}
+/// A glyph of a score popup, rising and fading.
+#[derive(Default, Component)]
+pub struct Popup {
+    pub born: u64,
+    pub y: f32,
+}
+/// A layer of the music, by its place in `TRACKS`.
+#[derive(Default, Component)]
+pub struct Track(pub u32);
+/// The gauge of a bonus that runs out: its icon, or its bar.
+#[derive(Default, Component)]
+pub struct Timer {
+    pub bonus: Bonus,
+    pub bar: bool,
+}
+/// The red glow on a side one Landed short of a storm.
+#[derive(Default, Component)]
+pub struct Danger(pub f32);
 /// A paper cloud drifting across the sky, wrapping at the edges.
 #[derive(Default, Component)]
 pub struct Cloud {
@@ -327,6 +447,9 @@ pub const FOES: usize = 8;
 pub struct Missile {
     pub foe: Foe,
     pub velocity_x: f32,
+    /// It dives on the Turret; when it nosed down.
+    pub dives: bool,
+    pub diving: Option<u64>,
     pub points: u32,
     /// Half its width and height, where a shot hits it.
     pub reach: [f32; 2],
@@ -382,6 +505,15 @@ pub struct Ring {
     pub born: u64,
 }
 
+/// What brought the Turret down.
+#[derive(Default, Clone, Copy, PartialEq, Debug, Data)]
+pub enum Cause {
+    #[default]
+    Storm,
+    Bomb,
+    Shahed,
+}
+
 #[derive(Default, Resource)]
 pub struct Run {
     pub score: u32,
@@ -401,6 +533,20 @@ pub struct Run {
     reload_from: Option<u64>,
     /// The Landed Troopers' assault, once one side fills.
     pub storm: Option<Storm>,
+    /// The side of a stand just won, until the finger leaves its ground: the gun
+    /// holds its fire, or its rounds along the horizon would break Combo.
+    held: Option<f32>,
+    /// Storms so far: each comes on quicker.
+    pub stands: u32,
+    /// When the Turret fell, and to what; the Run ends `DOWN_S` later.
+    pub down: Option<u64>,
+    pub cause: Cause,
+    freeze_until: u64,
+    /// The last blast that shook the view, and how hard.
+    shaken_at: u64,
+    shaken: f32,
+    /// The player has crushed a Landed Trooper.
+    crushed: bool,
     /// The gun's turn in radians, anticlockwise from straight up.
     turn: f32,
     /// The device's tilt from where the player held it at first, -1 to 1 a side,
@@ -436,8 +582,10 @@ pub struct Run {
 pub struct Storm {
     /// -1 left of the Turret, 1 right.
     pub side: f32,
-    pub planted: Option<u64>,
-    pub blast: Option<u64>,
+    /// Seconds since it began, at the world's pace: slow-mo slows the fuse too.
+    pub age: f32,
+    /// The age at which the charge was planted.
+    pub planted: Option<f32>,
 }
 
 pub struct Parashooter;
@@ -482,6 +630,9 @@ impl Game for Parashooter {
         "cruise.tex",
         "rocket.tex",
         "shahed.tex",
+        "shahed-dive.tex",
+        "heli-armoured.tex",
+        "digits.tex",
         "quad.tex",
         "quad-empty.tex",
         "icon-slow.tex",
@@ -504,6 +655,12 @@ impl Game for Parashooter {
         "jet.sound",
         "moped.sound",
         "whine.sound",
+        "dive.sound",
+        "alarm.sound",
+        "music-pulse.sound",
+        "music-arp.sound",
+        "music-pad.sound",
+        "music-lead.sound",
     ];
     type Args = Options;
     fn actions() -> Actions {
@@ -517,6 +674,7 @@ impl Game for Parashooter {
     }
     fn register(w: &mut World, _: &std::collections::BTreeMap<&str, Value>) {
         w.register::<Shot>();
+        w.register::<Spatial>();
         w.register::<Heli>();
         w.register::<Trooper>();
         w.register::<Limb>();
@@ -530,6 +688,13 @@ impl Game for Parashooter {
         w.register::<Parallax>();
         w.register::<Afterburner>();
         w.register::<Charge>();
+        w.register::<Guard>();
+        w.register::<Cover>();
+        w.register::<Beacon>();
+        w.register::<Popup>();
+        w.register::<Track>();
+        w.register::<Timer>();
+        w.register::<Danger>();
         w.register::<Bomber>();
         w.register::<Bomb>();
         w.register::<Missile>();
@@ -548,6 +713,7 @@ impl Game for Parashooter {
         w.insert_resource(Mix {
             sfx: args.sfx as f32,
             voice: args.voice as f32,
+            music: args.music as f32,
         });
         w.insert_resource(Run {
             wave: 1,
@@ -634,6 +800,20 @@ impl Game for Parashooter {
                 Cell(i),
             ));
         }
+        timers(w);
+        for side in [-1.0, 1.0] {
+            w.spawn((
+                Transform::at(side * 3.4, GROUND_Y + 0.2, 0.2),
+                Sprite {
+                    color: Color([0.0; 4]),
+                    ..Sprite::new("muzzle.tex", [4.6, 2.2])
+                },
+                Danger(side),
+            ));
+        }
+        for (i, (name, _)) in TRACKS.into_iter().enumerate() {
+            w.spawn((AudioSource::new(name).gain(0.0), Track(i as u32)));
+        }
         // The title shows the world paused, so its first frame is already lit.
         daylight(w);
         publish(w);
@@ -656,6 +836,7 @@ impl Game for Parashooter {
         w.insert_resource(Mix {
             sfx: args.sfx as f32,
             voice: args.voice as f32,
+            music: args.music as f32,
         });
         if w.resource::<Run>().over {
             // The sky falls silent: no rotor or jet goes on over the end.
@@ -679,13 +860,18 @@ impl Game for Parashooter {
         storm(w);
         gait(w);
         bombers(w);
+        fall(w);
         crates(w);
         couriers(w);
         rings(w);
         daylight(w);
         motion(w);
+        shake(w, args.shake);
         muzzle(w);
         fireballs(w);
+        cover(w);
+        popups(w);
+        danger(w);
         gauge(w);
         bonuses(w);
         loops(w);
@@ -724,6 +910,10 @@ fn aces(c: [f32; 3]) -> [f32; 3] {
     c.map(|x| (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0))
 }
 
+fn heli_points(armoured: bool) -> u32 {
+    if armoured { 60 } else { 20 }
+}
+
 impl Run {
     /// The score multiplier.
     pub fn combo(&self) -> u32 {
@@ -733,6 +923,12 @@ impl Run {
     /// Count a Kill of this kind; the points come from `hit`.
     fn tally(&mut self, foe: Foe) {
         self.kills[foe as usize] += 1;
+    }
+
+    /// One Landed fewer on the side `x` is on.
+    fn off_the_ground(&mut self, x: f32) {
+        let side = if x < 0.0 { &mut self.left } else { &mut self.right };
+        *side = side.saturating_sub(1);
     }
 
     fn hit(&mut self, tick: u64, points: u32) {
@@ -747,16 +943,18 @@ impl Run {
 pub struct Mix {
     pub sfx: f32,
     pub voice: f32,
+    pub music: f32,
 }
 
 fn sounds(w: &mut World) {
     // Synthesized ahead of time by tools/sounds: a synth's PCM would be
     // rendered again on the frame thread each time it starts after silence.
     w.sounds(
-        ["shot", "tear", "hit", "pickup", "bonus-off", "blast", "boom"]
+        ["shot", "tear", "hit", "pickup", "bonus-off", "blast", "boom", "dive", "alarm"]
             .map(|name| (name, Sample::new(format!("{name}.sound")))),
     );
     w.sounds(["rotor", "jet", "moped", "whine"].map(|name| (name, Sample::new(format!("{name}.sound")).looped())));
+    w.sounds(TRACKS.map(|(name, _)| (name, Sample::new(format!("{name}.sound")).looped())));
     w.sounds(VOICES.map(|name| (name, Sample::new(format!("{name}.sound")))));
 }
 
@@ -801,22 +999,74 @@ fn kill(w: &mut World) {
     }
 }
 
-/// A bonus wearing off.
+/// A bonus's gauge: its icon and bar, in the soil left of the ammo count.
+fn timers(w: &mut World) {
+    for (bonus, icon, x) in
+        [(Bonus::Slow, "icon-slow.tex", -1.5), (Bonus::Triple, "icon-triple.tex", -0.65), (Bonus::Rapid, "icon-rapid.tex", 0.2)]
+    {
+        let clear = Color([1.0, 1.0, 1.0, 0.0]);
+        w.spawn((
+            Transform::at(x, 0.82, GAUGE_Z),
+            Sprite { color: clear, ..Sprite::new(icon, [0.55, 0.55]) },
+            Timer { bonus, bar: false },
+        ));
+        w.spawn((
+            Transform::at(x - TIMER_W / 2.0, 0.42, GAUGE_Z),
+            Sprite { color: clear, anchor: Vec2::new(0.0, 0.5), ..Sprite::new("bar.tex", [TIMER_W, 0.09]) },
+            Timer { bonus, bar: true },
+        ));
+    }
+}
+const TIMER_W: f32 = 0.75;
+
+/// Show how long each bonus still runs, blinking through its last second, and
+/// sound it wearing off.
 fn bonuses(w: &mut World) {
     let tick = w.tick();
     let run = w.resource::<Run>();
-    let ended = [run.slow_until, run.triple_until, run.rapid_until].contains(&tick);
+    let spans = [(run.slow_until, SLOW_S), (run.triple_until, TRIPLE_S), (run.rapid_until, RAPID_S)];
     drop(run);
-    if ended && tick > 0 {
+    if tick > 0 && spans.iter().any(|&(until, _)| until == tick) {
         sfx(w, "bonus-off", 1.0);
+    }
+    for (_, (sprite, timer)) in w.query::<(&mut Sprite, &Timer)>().iter() {
+        let (until, span) = match timer.bonus {
+            Bonus::Slow => spans[0],
+            Bonus::Triple => spans[1],
+            _ => spans[2],
+        };
+        let left = until.saturating_sub(tick) as f32 / Parashooter::HZ as f32;
+        let dim = left < 1.0 && (left * 6.0) as u32 % 2 == 1;
+        let alpha = if left <= 0.0 { 0.0 } else if dim { 0.35 } else { 1.0 };
+        if timer.bar {
+            // Never zero: a sprite of no width is refused.
+            sprite.size.x = TIMER_W * (left / span).clamp(0.01, 1.0);
+            sprite.color = Color([0.6, 3.0, 3.4, alpha]);
+        } else {
+            sprite.color = Color([1.0, 1.0, 1.0, alpha]);
+        }
     }
 }
 
-/// Engines follow the effects volume.
+/// Engines follow the effects volume; the music's layers fade in and out with
+/// Combo, all of them playing on so they stay in step.
 fn loops(w: &mut World) {
-    let gain = w.resource::<Mix>().sfx;
-    for (_, source) in w.query::<&mut AudioSource>().iter() {
-        source.gain = gain;
+    let mix = w.resource::<Mix>();
+    let (sfx, music) = (mix.sfx, mix.music);
+    drop(mix);
+    for (_, (source, _)) in w.query::<(&mut AudioSource, &Spatial)>().iter() {
+        source.gain = sfx;
+    }
+    // In steps of a sixteenth of a second: each new gain is journalled.
+    if w.tick() % ticks(1.0 / 16.0) != 0 {
+        return;
+    }
+    let run = w.resource::<Run>();
+    let combo = if run.down.is_some() { 0 } else { run.combo() };
+    drop(run);
+    for (_, (source, track)) in w.query::<(&mut AudioSource, &Track)>().iter() {
+        let goal = if combo >= TRACKS[track.0 as usize].1 { music } else { 0.0 };
+        source.gain += (goal - source.gain).clamp(-0.08, 0.05);
     }
 }
 
@@ -829,7 +1079,11 @@ fn publish(w: &World) {
     w.publish("over", run.over);
     w.publish("ammo", run.ammo);
     w.publish("reload", reloaded(w).unwrap_or(0.0));
-    w.publish("storm", run.storm.is_some());
+    w.publish("storm", run.storm.filter(|_| run.down.is_none()).map_or(0.0, |s| s.side));
+    w.publish("down", run.down.is_some());
+    w.publish("left", run.left);
+    w.publish("right", run.right);
+    w.publish("cause", match run.cause { Cause::Storm => "storm", Cause::Bomb => "bomb", Cause::Shahed => "shahed" });
     let showing = run.spree > 0 && w.tick() - run.spree_at < ticks(STICKER_S);
     w.publish("spree", if showing { run.spree } else { 0 });
     w.publish("spreeId", run.spree_shown);
@@ -998,7 +1252,7 @@ fn barrel_x(i: usize, flip: bool) -> f32 {
 /// its round leaves. The mount jolts back and toward the barrel that fired, as
 /// its off-centre recoil twists it. Blown up, it is gone.
 fn muzzle(w: &mut World) {
-    if w.resource::<Run>().storm.is_some_and(|s| s.blast.is_some()) {
+    if w.resource::<Run>().down.is_some() {
         for name in std::iter::once("gun").chain(BARRELS.into_iter().flatten()) {
             w.require_mut::<Sprite>(name).color.0[3] = 0.0;
         }
@@ -1052,10 +1306,11 @@ fn turret(w: &mut World, input: &Input) {
         run.ammo = AMMO;
         run.reload_from = None;
     }
-    if w.resource::<Run>().storm.is_some_and(|s| s.blast.is_some()) {
+    if w.resource::<Run>().down.is_some() {
         return;
     }
     let Some(finger) = input.pointer().filter(|p| p.down) else {
+        w.resource_mut::<Run>().held = None;
         return;
     };
     let view = input.viewport();
@@ -1075,9 +1330,19 @@ fn turret(w: &mut World, input: &Input) {
     w.require_mut::<Transform>("turret").rotation = Quat::from_rotation_z(turn);
     w.resource_mut::<Run>().turn = turn;
 
+    let on_ground = |side: f32| at.x * side > 0.0 && at.y < LOW_Y;
+    let held = w.resource::<Run>().held;
+    if let Some(side) = held {
+        if on_ground(side) {
+            return;
+        }
+        w.resource_mut::<Run>().held = None;
+    }
+    // The guard has rounds of his own, so an empty magazine never loses a stand.
+    let low = w.resource::<Run>().storm.map(|s| s.side).filter(|&side| on_ground(side));
     let ready = {
         let run = w.resource::<Run>();
-        tick >= run.next_shot && run.ammo > 0
+        tick >= run.next_shot && (run.ammo > 0 || low.is_some())
     };
     if !ready {
         return;
@@ -1085,6 +1350,22 @@ fn turret(w: &mut World, input: &Input) {
     let mut run = w.resource_mut::<Run>();
     let rate = if tick < run.rapid_until { RAPID_PER_S } else { SHOTS_PER_S };
     run.next_shot = tick + u64::from(Parashooter::HZ / rate);
+    if let Some(side) = low {
+        drop(run);
+        let gain = 0.5 * w.resource::<Mix>().sfx;
+        if gain > 0.0 {
+            let _ = w.play("shot").ui().gain(gain).pitch(1.4).pan(side * 0.3).start();
+        }
+        let muzzle = Vec3::new(side * RIFLE_X, RIFLE_Y, 0.2);
+        spawn_round(w, muzzle, Vec3::X * side, true);
+        w.spawn((
+            Transform::at(muzzle.x, muzzle.y, 0.3),
+            Sprite::new("muzzle.tex", [1.0, 1.0]),
+            Fireball { born: tick, size: 0.6 },
+            Fx { until: tick + ticks(0.08) },
+        ));
+        return;
+    }
     run.ammo -= 1;
     if run.ammo == 0 {
         run.reload_from = Some(tick);
@@ -1109,50 +1390,93 @@ fn turret(w: &mut World, input: &Input) {
         &[0.0]
     };
     for &turn in fan {
-        let dir = Quat::from_rotation_z(turn) * aim;
-        w.spawn((
-            Transform {
-                rotation: Quat::from_rotation_z(math::atan2(-dir.x, dir.y)),
-                ..Transform::at(muzzle.x, muzzle.y, 0.1)
-            },
-            // A slim white-hot core; its trail is born where the shot was.
-            Mesh::capsule(0.028, 0.34),
-            Material::hex("#fff2d0").emissive(9.0, 6.0, 2.6),
-            WorldSpace::default(),
-            Emitter {
-                shape: Shape::Point,
-                rate: 420.0,
-                lifetime: 0.16,
-                speed: 0.0,
-                spread: 0.0,
-                gravity: Vec3::ZERO,
-                size: [0.09, 0.0],
-                color: [[5.0, 2.4, 0.5, 0.9], [2.4, 0.3, 0.05, 0.0]],
-                bound: [-0.5, -3.5, -0.5, 0.5, 0.5, 0.5],
-                ..Emitter::sparks()
-            },
-            Shot {
-                velocity: dir * SHOT_SPEED,
-                fired: tick,
-            },
-        ));
+        spawn_round(w, muzzle, Quat::from_rotation_z(turn) * aim, false);
     }
 }
 
-/// Slow-mo slows everything but the Turret and its shots.
+fn spawn_round(w: &mut World, at: Vec3, dir: Vec3, low: bool) {
+    let fired = w.tick();
+    w.spawn((
+        Transform {
+            rotation: Quat::from_rotation_z(math::atan2(-dir.x, dir.y)),
+            ..Transform::at(at.x, at.y, 0.1)
+        },
+        // A slim white-hot core; its trail is born where the shot was.
+        Mesh::capsule(0.028, 0.34),
+        Material::hex("#fff2d0").emissive(9.0, 6.0, 2.6),
+        WorldSpace::default(),
+        Emitter {
+            shape: Shape::Point,
+            rate: 420.0,
+            lifetime: 0.16,
+            speed: 0.0,
+            spread: 0.0,
+            gravity: Vec3::ZERO,
+            size: [0.09, 0.0],
+            color: [[5.0, 2.4, 0.5, 0.9], [2.4, 0.3, 0.05, 0.0]],
+            bound: [-0.5, -3.5, -0.5, 0.5, 0.5, 0.5],
+            ..Emitter::sparks()
+        },
+        Shot {
+            velocity: dir * SHOT_SPEED,
+            fired,
+            low,
+        },
+    ));
+}
+
+/// Slow-mo slows everything but the Turret and its shots. A big kill holds the
+/// world still for a moment, and the Turret's fall plays out slowly.
 fn pace(w: &World) -> f32 {
-    if w.tick() < w.resource::<Run>().slow_until {
+    let tick = w.tick();
+    let run = w.resource::<Run>();
+    if tick < run.freeze_until {
+        0.0
+    } else if run.down.is_some() {
+        DOWN_PACE
+    } else if tick < run.slow_until {
         SLOW_PACE
     } else {
         1.0
     }
 }
 
+/// Hold the world still for a moment, and shake the view this hard.
+fn jolt(w: &World, hard: f32) {
+    let tick = w.tick();
+    let mut run = w.resource_mut::<Run>();
+    run.freeze_until = tick + ticks(FREEZE_S);
+    run.shaken_at = tick;
+    run.shaken = hard;
+}
+
+/// Score a hit and show its points; the first ever teaches the hint to go.
+fn score(w: &mut World, at: Vec3, points: u32) {
+    let tick = w.tick();
+    let mut run = w.resource_mut::<Run>();
+    if run.last_hit.is_none() {
+        w.emit("learned:fire");
+    }
+    run.hit(tick, points);
+    let combo = run.combo();
+    drop(run);
+    popup(w, at, points * combo, combo);
+}
+
+/// Score and count a Kill of this kind.
+fn down(w: &mut World, foe: Foe, at: Vec3, points: u32) {
+    score(w, at, points);
+    w.resource_mut::<Run>().tally(foe);
+    kill(w);
+}
+
 /// Move shots; each destroys the first target it touches.
 fn shots(w: &mut World) {
-    let dt = w.dt();
     let tick = w.tick();
-    let forgiven = w.resource::<Run>().last_hit.map(|t| t + ticks(GRACE_S));
+    let run = w.resource::<Run>();
+    let dt = if tick < run.freeze_until { 0.0 } else { w.dt() };
+    let forgiven = run.last_hit.map(|t| t + ticks(GRACE_S));
+    drop(run);
     let mut gone = Vec::new();
     let mut hits = Vec::new();
     let mut missed = false;
@@ -1161,9 +1485,9 @@ fn shots(w: &mut World) {
         let at = pose.position;
         if at.x.abs() > OFFSCREEN_X || at.y > VIEW_HEIGHT + 1.0 {
             gone.push(shot);
-            missed |= forgiven.is_none_or(|until| s.fired >= until);
+            missed |= !s.low && forgiven.is_none_or(|until| s.fired >= until);
         } else {
-            hits.push((shot, at));
+            hits.push((shot, at, s.low));
         }
     }
     if missed {
@@ -1172,90 +1496,137 @@ fn shots(w: &mut World) {
     for e in gone {
         w.despawn(e);
     }
-    for (shot, at) in hits {
+    for (shot, at, low) in hits {
+        if low {
+            if let Some(stormer) = stormer_at(w, at) {
+                w.despawn(shot);
+                wound(w, stormer, at);
+            }
+            continue;
+        }
         let Some(hit) = target_at(w, at) else {
             continue;
         };
         w.despawn(shot);
         match hit {
             Hit::Heli(e) => {
+                let (armoured, armour) = w.get::<Heli>(e).map_or((false, 0), |h| (h.armoured, h.armour));
+                if armour > 0 {
+                    dent(w, e, armour, at);
+                    continue;
+                }
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 20);
-                run.tally(Foe::Heli);
-                drop(run);
-                kill(w);
+                down(w, Foe::Heli, at, heli_points(armoured));
                 explode(w, at, 1.0);
             }
             Hit::Body(e) => {
                 // One whose parachute was shot through already counted.
                 let counted = w.get::<Trooper>(e).is_some_and(|t| t.falling);
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 10);
-                if !counted {
-                    run.tally(Foe::Trooper);
+                if counted {
+                    score(w, at, 10);
+                    kill(w);
+                } else {
+                    down(w, Foe::Trooper, at, 10);
                 }
-                drop(run);
-                kill(w);
                 sfx(w, "hit", 1.0);
                 burst(w, at, [4.0, 2.0, 0.6], SMOKE, 16);
             }
             Hit::Chute(e) => {
                 burst(w, at, [1.2, 4.0, 3.6], [0.6, 0.55, 0.9], 14);
                 tear_chute(w, e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 10);
-                run.tally(Foe::Trooper);
-                drop(run);
-                kill(w);
+                down(w, Foe::Trooper, at, 10);
                 sfx(w, "tear", 1.0);
             }
             Hit::Bomber(e) => {
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 50);
-                run.tally(Foe::Bomber);
-                drop(run);
-                kill(w);
+                down(w, Foe::Bomber, at, 50);
                 explode(w, at, 1.4);
+                jolt(w, 0.6);
                 w.emit("haptic:medium");
             }
             Hit::Bomb(e) => {
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 40);
-                run.tally(Foe::Bomb);
-                drop(run);
-                kill(w);
+                down(w, Foe::Bomb, at, 40);
                 explode(w, at, 0.9);
+                jolt(w, 0.5);
                 w.emit("haptic:heavy");
             }
             Hit::Missile(e, foe, points) => {
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, points);
-                run.tally(foe);
-                drop(run);
-                kill(w);
+                down(w, foe, at, points);
                 explode(w, at, 0.8);
             }
             Hit::Quad(e) => {
                 w.despawn(e);
-                let mut run = w.resource_mut::<Run>();
-                run.hit(tick, 25);
-                run.tally(Foe::Quad);
-                drop(run);
-                kill(w);
+                down(w, Foe::Quad, at, 25);
                 explode(w, at, 0.6);
             }
             Hit::Crate(e, bonus) => {
                 w.despawn(e);
                 burst(w, at, [4.0, 4.0, 4.0], SMOKE, 24);
-                w.resource_mut::<Run>().hit(tick, 5);
+                score(w, at, 5);
                 open_crate(w, bonus);
             }
         }
+    }
+}
+
+/// A round that armour stops: sparks, and smoke from the first on. It is a hit,
+/// so it cannot break Combo, but it scores nothing.
+fn dent(w: &mut World, heli: Entity, armour: u32, at: Vec3) {
+    let tick = w.tick();
+    w.get_mut::<Heli>(heli).unwrap().armour = armour - 1;
+    w.resource_mut::<Run>().last_hit = Some(tick);
+    burst(w, at, [6.0, 4.4, 2.0], SMOKE, 10);
+    sfx(w, "hit", 0.8);
+    if armour + 1 == ARMOUR_HITS {
+        w.spawn((
+            Parent(heli),
+            Transform::at(0.0, 0.2, -0.05),
+            WorldSpace::default(),
+            Emitter {
+                shape: Shape::Point,
+                rate: 26.0,
+                lifetime: 1.1,
+                speed: 0.4,
+                spread: 0.6,
+                drag: 1.0,
+                gravity: Vec3::new(0.0, 0.6, 0.0),
+                size: [0.2, 0.7],
+                color: [[0.12, 0.11, 0.1, 0.7], [0.3, 0.3, 0.3, 0.0]],
+                additive: false,
+                bound: [-4.0, -1.0, -1.0, 4.0, 3.0, 1.0],
+                ..Emitter::sparks()
+            },
+        ));
+    }
+}
+
+/// The stormer a round along the ground has reached.
+fn stormer_at(w: &World, at: Vec3) -> Option<Entity> {
+    let side = w.resource::<Run>().storm?.side;
+    w.query::<(&Transform, &Trooper)>()
+        .iter()
+        .find(|(_, (pose, t))| t.landed && pose.position.x * side > 0.0 && (pose.position.x - at.x).abs() < 0.25)
+        .map(|(e, _)| e)
+}
+
+/// The guard's round staggers a stormer; enough of them stop him.
+fn wound(w: &mut World, stormer: Entity, at: Vec3) {
+    burst(w, at, [4.0, 2.0, 0.6], SMOKE, 10);
+    sfx(w, "hit", 1.0);
+    let mut trooper = w.get_mut::<Trooper>(stormer).unwrap();
+    trooper.wounds += 1;
+    let dead = trooper.wounds >= STORMER_HITS;
+    drop(trooper);
+    if dead {
+        w.despawn(stormer);
+        w.resource_mut::<Run>().off_the_ground(at.x);
+        // Less than in the air, or letting a side fill would be the way to score.
+        down(w, Foe::Trooper, at, 5);
+    } else {
+        w.get_mut::<Transform>(stormer).unwrap().position.x += at.x.signum() * KNOCK_X;
     }
 }
 
@@ -1386,25 +1757,41 @@ fn drop_chute(w: &mut World, trooper: Entity) {
     }
 }
 
-/// Send helicopters across, each dropping one Trooper on its way.
+/// Send helicopters across, each dropping its load on the way.
 fn helis(w: &mut World) {
     let tick = w.tick();
     let (wave, into) = wave_at(tick);
     if into < WAVE_S && tick >= w.resource::<Run>().next_heli {
         // Each Wave starts faster than the last, and speeds up by a quarter.
-        let start = (2.8 - 0.35 * (wave - 1) as f32).max(1.0);
+        let start = (HELI_GAP_S * math::powf(HELI_GAP_SHRINK, (wave - 1) as f32)).max(HELI_GAP_MIN_S);
         let every = start * (1.0 - 0.25 * into / WAVE_S);
         w.resource_mut::<Run>().next_heli = tick + ticks(every);
+        // Every roll is made here, whatever becomes of the helicopter, so a
+        // seed's attack is the same for every player: the daily Run needs it.
         let from = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
-        let side = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
         let y = w.rand(15.0..17.5);
-        let drop_x = side * w.rand(DROP_X);
+        let mean = 1.0 + LOAD_GROWTH * (wave - 1) as f32;
+        let load = ((mean + w.rand(0.0..1.0)) as u32).min(LOAD_MAX as u32);
+        let mut lanes = LANES;
+        let mut drops: [f32; LOAD_MAX] = std::array::from_fn(|i| {
+            let k = i + (w.rand(0.0..1.0) * (lanes.len() - i) as f32) as usize;
+            lanes.swap(i, k.min(LANES.len() - 1));
+            lanes[i] + w.rand(-LANE_SWAY..LANE_SWAY)
+        });
+        drops[..load as usize].sort_by(|a, b| (a * from).total_cmp(&(b * from)).reverse());
+        let cargo = roll_cargo(w);
+        let chance = (ARMOUR_CHANCE + ARMOUR_GROWTH * wave.saturating_sub(ARMOUR_FROM_WAVE) as f32).min(ARMOUR_CHANCE_MAX);
+        let armoured = w.rand(0.0..1.0) < chance && wave >= ARMOUR_FROM_WAVE;
         let heli = w.spawn((
             Transform::at(from * OFFSCREEN_X, y, 0.0),
             Heli {
                 velocity_x: -from * HELI_SPEED,
-                drop_x,
-                dropped: false,
+                drops,
+                load,
+                dropped: 0,
+                cargo,
+                armoured,
+                armour: if armoured { ARMOUR_HITS - 1 } else { 0 },
             },
             AudioSource::new("rotor").gain(0.0),
             Spatial { rolloff_factor: 0.0, ..Spatial::default() },
@@ -1416,10 +1803,12 @@ fn helis(w: &mut World) {
             Transform::default(),
             Sprite {
                 flip,
-                ..Sprite::new("heli.tex", [2.7, 1.06])
+                ..Sprite::new(if armoured { "heli-armoured.tex" } else { "heli.tex" }, [2.7, 1.06])
             },
             Daylit { strength: 0.6, haze: 0.0 },
+            Cover,
         ));
+        beacon(w, heli, [from * 1.1, 0.12], if armoured { RED } else { GREEN });
         // Coaxial rotors on the mast, which stands 0.1 forward of the middle.
         for (y, phase) in [(0.47, 0.0), (0.17, 1.4)] {
             w.spawn((
@@ -1438,10 +1827,13 @@ fn helis(w: &mut World) {
     for (e, (pose, heli)) in w.query::<(&mut Transform, &mut Heli)>().iter() {
         pose.position.x += heli.velocity_x * dt;
         let x = pose.position.x;
-        let passed = (x - heli.drop_x) * heli.velocity_x >= 0.0;
-        if passed && !heli.dropped {
-            heli.dropped = true;
-            drops.push(Vec3::new(heli.drop_x, pose.position.y - 0.9, 0.0));
+        if heli.dropped < heli.load {
+            let drop_x = heli.drops[heli.dropped as usize];
+            if (x - drop_x) * heli.velocity_x >= 0.0 {
+                let cargo = heli.cargo.filter(|_| heli.dropped == 0);
+                heli.dropped += 1;
+                drops.push((Vec3::new(drop_x, pose.position.y - 0.9, 0.0), cargo));
+            }
         }
         if x * heli.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
             gone.push(e);
@@ -1450,27 +1842,46 @@ fn helis(w: &mut World) {
     for e in gone {
         w.despawn(e);
     }
-    for at in drops.iter().copied() {
-        if w.chance(CRATE_CHANCE) {
-            let roll = w.rand(0.0..1.0);
-            // Shockwave can play the game for the player, so it is the rarest.
-            let bonus = if roll < 0.32 {
-                Bonus::Slow
-            } else if roll < 0.62 {
-                Bonus::Triple
-            } else if roll < 0.87 {
-                Bonus::Rapid
-            } else {
-                Bonus::Shock
-            };
-            spawn_crate(w, at, bonus);
-        } else {
-            spawn_trooper(w, at);
-        }
+    for (at, cargo) in drops {
+        match cargo {
+            Some(bonus) => spawn_crate(w, at, bonus),
+            None => spawn_trooper(w, at),
+        };
     }
 }
 
+/// What a helicopter's first drop is, if not a Trooper.
+fn roll_cargo(w: &World) -> Option<Bonus> {
+    let (carries, roll) = (w.rand(0.0..1.0) < CRATE_CHANCE, w.rand(0.0..1.0));
+    // Shockwave can play the game for the player, so it is the rarest.
+    let bonus = if roll < 0.32 {
+        Bonus::Slow
+    } else if roll < 0.62 {
+        Bonus::Triple
+    } else if roll < 0.87 {
+        Bonus::Rapid
+    } else {
+        Bonus::Shock
+    };
+    carries.then_some(bonus)
+}
+
+const RED: [f32; 3] = [6.0, 0.5, 0.4];
+const GREEN: [f32; 3] = [0.6, 4.0, 1.4];
+
+/// A blinking light at this place on a foe; red marks what can end the Run, or
+/// is armoured.
+fn beacon(w: &mut World, on: Entity, at: [f32; 2], color: [f32; 3]) {
+    w.spawn((
+        Parent(on),
+        Transform::at(at[0], at[1], 0.06),
+        Sprite::new("muzzle.tex", Vec2::splat(if color == RED { 0.32 } else { 0.18 })),
+        Beacon { color, phase: at[0] },
+    ));
+}
+
 /// Send missiles across the sky from Wave 2: each a random kind, height and gap.
+/// Later a Shahed dives on the Turret when it reaches the line down to it.
 fn missiles(w: &mut World) {
     let tick = w.tick();
     let (wave, into) = wave_at(tick);
@@ -1480,30 +1891,73 @@ fn missiles(w: &mut World) {
         let from = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
         let kind = &MISSILES[(w.rand(0.0..MISSILES.len() as f32) as usize).min(MISSILES.len() - 1)];
         let y = w.rand(MISSILE_Y);
-        spawn_missile(w, from, y, kind);
+        let dives = wave >= DIVE_FROM_WAVE && kind.foe == Foe::Shahed;
+        spawn_missile(w, from, if dives { y.max(DIVE_Y) } else { y }, kind, dives);
     }
 
     let dt = w.dt() * pace(w);
     let mut gone = Vec::new();
-    for (e, (pose, missile)) in w.query::<(&mut Transform, &Missile)>().iter() {
-        pose.position.x += missile.velocity_x * dt;
+    let tan = math::tan(DIVE_DEG.to_radians());
+    let mut struck = false;
+    let mut nosed = Vec::new();
+    for (e, (pose, missile)) in w.query::<(&mut Transform, &mut Missile)>().iter() {
         let x = pose.position.x;
-        if x * missile.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
+        let height = pose.position.y - PIVOT.y;
+        if missile.diving.is_some() {
+            let way = Vec3::new(-x, -height, 0.0).normalize_or(Vec3::NEG_Y);
+            pose.position += way * DIVE_SPEED * dt;
+            struck |= height < 0.6;
+            if height < 0.6 {
+                gone.push(e);
+            }
+            continue;
+        }
+        pose.position.x += missile.velocity_x * dt;
+        if missile.dives && x * missile.velocity_x < 0.0 && x.abs() * tan <= height {
+            missile.diving = Some(tick);
+            missile.reach = [0.45, 0.6];
+            nosed.push(e);
+        } else if x * missile.velocity_x > 0.0 && x.abs() > OFFSCREEN_X {
             gone.push(e);
+        }
+    }
+    for e in nosed {
+        sfx(w, "dive", 1.0);
+        for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Cover)>().iter() {
+            if parent.0 == e {
+                sprite.texture = "shahed-dive.tex".into();
+                sprite.size = Vec2::splat(DIVE_CELL_U);
+            }
+        }
+    }
+    // The nose comes down over a third of a second.
+    let diving: Vec<(Entity, u32)> = w
+        .query::<&Missile>()
+        .iter()
+        .filter_map(|(e, m)| Some((e, ((tick - m.diving?) / ticks(0.12)) as u32)))
+        .collect();
+    for (_, (parent, sprite, _)) in w.query::<(&Parent, &mut Sprite, &Cover)>().iter() {
+        if let Some(&(_, step)) = diving.iter().find(|(e, _)| *e == parent.0) {
+            sprite.frame = [step.min(DIVE_CELLS - 1) as u16 * DIVE_CELL, 0, DIVE_CELL, DIVE_CELL];
         }
     }
     for e in gone {
         w.despawn(e);
     }
+    if struck {
+        bring_down(w, Cause::Shahed);
+    }
 }
 
-fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind) -> Entity {
+fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind, dives: bool) -> Entity {
     let missile = w.spawn((
         Transform::at(from * OFFSCREEN_X, y, 0.0),
         Missile {
             foe: kind.foe,
             velocity_x: -from * kind.speed,
-            points: kind.points,
+            dives,
+            diving: None,
+            points: if dives { DIVE_POINTS } else { kind.points },
             // A thin body is hard to hit on a phone, so its reach is never thinner.
             reach: [kind.size[0] * 0.45, (kind.size[1] * 0.55).max(0.3)],
         },
@@ -1520,7 +1974,11 @@ fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind) -> Entity
             ..Sprite::new(kind.art, kind.size)
         },
         Daylit { strength: 0.6, haze: 0.0 },
+        Cover,
     ));
+    if !kind.jet {
+        beacon(w, missile, [0.0, 0.0], if dives { RED } else { GREEN });
+    }
     if !kind.jet {
         return missile;
     }
@@ -1556,14 +2014,14 @@ fn spawn_missile(w: &mut World, from: f32, y: f32, kind: &MissileKind) -> Entity
     missile
 }
 
-/// Send a quadcopter from Wave 3, one at a time, clear of the bomber's run:
+/// Send a quadcopter from Wave 3, clear of the bomber's run:
 /// it flies over the Turret, hovers, drops its bomb and turns back.
 fn quads(w: &mut World) {
     let tick = w.tick();
     let (wave, into) = wave_at(tick);
     let bomber_near = wave % BOMBER_EVERY == 0 && into < BOMBER_S + 10.0;
     let due = wave >= QUAD_FROM_WAVE && into < WAVE_S && !bomber_near && tick >= w.resource::<Run>().next_quad;
-    if due && w.count::<Quad>(|_| true) == 0 {
+    if due {
         let gap = w.rand(QUAD_GAP_S);
         w.resource_mut::<Run>().next_quad = tick + ticks(gap);
         let from = if w.rand(0.0..1.0) < 0.5 { -1.0 } else { 1.0 };
@@ -1612,7 +2070,7 @@ fn quads(w: &mut World) {
 }
 
 pub fn spawn_quad(w: &mut World, from: f32, y: f32, hover_x: f32) -> Entity {
-    w.spawn((
+    let quad = w.spawn((
         Transform::at(from * OFFSCREEN_X, y, 0.0),
         Quad {
             from,
@@ -1622,9 +2080,12 @@ pub fn spawn_quad(w: &mut World, from: f32, y: f32, hover_x: f32) -> Entity {
         },
         Sprite::new("quad.tex", QUAD_SIZE),
         Daylit { strength: 0.6, haze: 0.0 },
+        Cover,
         AudioSource::new("whine").gain(0.0),
         Spatial { rolloff_factor: 0.0, ..Spatial::default() },
-    ))
+    ));
+    beacon(w, quad, [0.0, 0.1], RED);
+    quad
 }
 
 pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
@@ -1644,15 +2105,17 @@ pub fn spawn_trooper(w: &mut World, at: Vec3) -> Entity {
         },
         Figure,
         Daylit { strength: 0.6, haze: 0.0 },
+        Cover,
     ));
     spawn_chute(w, trooper, 0.93);
     trooper
 }
 
-/// Lower Troopers to the ground, and end the Run when one side fills.
+/// Lower Troopers to the ground.
 /// A Trooper without a parachute dies on impact and crushes a Landed one below.
 fn troopers(w: &mut World) {
     let dt = w.dt() * pace(w);
+    let fall = fall_speed(w.resource::<Run>().wave);
     let tick = w.tick();
     let mut landed = Vec::new();
     let mut crashed = Vec::new();
@@ -1663,9 +2126,9 @@ fn troopers(w: &mut World) {
         // A holed canopy still drags a little: the fall builds up over half a second.
         let speed = if trooper.falling {
             let t = (tick - trooper.falling_since) as f32 / ticks(0.5) as f32;
-            math::lerp(FALL_SPEED, STONE_SPEED, t.min(1.0))
+            math::lerp(fall, STONE_SPEED, t.min(1.0))
         } else {
-            FALL_SPEED
+            fall
         };
         pose.position.y -= speed * dt;
         if pose.position.y <= GROUND_Y + STAND {
@@ -1679,6 +2142,17 @@ fn troopers(w: &mut World) {
             }
         }
     }
+    // Landings first: one that touches down under a falling Trooper is crushed too.
+    for (trooper, x) in landed {
+        drop_chute(w, trooper);
+        rig(w, trooper);
+        let mut run = w.resource_mut::<Run>();
+        if x < 0.0 {
+            run.left += 1;
+        } else {
+            run.right += 1;
+        }
+    }
     for (trooper, x) in crashed {
         w.despawn(trooper);
         let below = w
@@ -1690,30 +2164,14 @@ fn troopers(w: &mut World) {
             w.despawn(victim);
             burst(w, Vec3::new(at, GROUND_Y + STAND, 0.0), [4.0, 2.0, 0.6], SMOKE, 20);
             let mut run = w.resource_mut::<Run>();
-            if at < 0.0 {
-                run.left -= 1;
-            } else {
-                run.right -= 1;
-            }
-            run.hit(tick, 30);
-            run.tally(Foe::Trooper);
+            run.off_the_ground(at);
+            let first = !std::mem::replace(&mut run.crushed, true);
             drop(run);
-            kill(w);
+            if first {
+                w.emit("learned:crush");
+            }
+            down(w, Foe::Trooper, Vec3::new(at, GROUND_Y + 1.0, 0.0), 30);
             sfx(w, "hit", 1.0);
-        }
-    }
-    for (trooper, x) in landed {
-        drop_chute(w, trooper);
-        rig(w, trooper);
-        let mut run = w.resource_mut::<Run>();
-        if x < 0.0 {
-            run.left += 1;
-        } else {
-            run.right += 1;
-        }
-        if run.storm.is_none() && (run.left >= STORM || run.right >= STORM) {
-            let side = if run.left >= STORM { -1.0 } else { 1.0 };
-            run.storm = Some(Storm { side, ..Storm::default() });
         }
     }
 }
@@ -1926,7 +2384,7 @@ fn gait(w: &mut World) {
             g.cycle += dx.abs() / STRIDE * std::f32::consts::TAU;
             g.facing = dx.signum();
         } else {
-            g.facing = -pose.position.x.signum();
+            g.facing = pose.position.x.signum() * if g.outward { 1.0 } else { -1.0 };
         }
         let goal = if moving { 1.0 } else { 0.0 };
         g.running += (goal - g.running).clamp(-dt * 6.0, dt * 6.0);
@@ -1996,26 +2454,70 @@ fn queue(w: &mut World) {
     }
 }
 
-/// The side's Landed Troopers run to the Turret; the first there plants a
-/// charge, which blows the Turret up, and the Run ends.
+/// A full side storms: its Landed Troopers advance on the Turret, and the first
+/// there plants a charge. The gunner's mate holds them off with his rifle while
+/// the finger is on them; stop them all before it blows, and the side is clear.
 fn storm(w: &mut World) {
-    let Some(storm) = w.resource::<Run>().storm else {
+    let tick = w.tick();
+    let run = w.resource::<Run>();
+    if run.down.is_some() {
+        return;
+    }
+    let (storm, stands, left, right) = (run.storm, run.stands, run.left, run.right);
+    drop(run);
+    let Some(storm) = storm else {
+        if left >= STORM || right >= STORM {
+            let side = if left >= STORM { -1.0 } else { 1.0 };
+            let mut run = w.resource_mut::<Run>();
+            run.storm = Some(Storm { side, ..Storm::default() });
+            run.stands += 1;
+            drop(run);
+            let guard = w.spawn((Transform::at(side * DOOR_X, GROUND_Y + STAND, 0.15), Guard));
+            rig(w, guard);
+            let mut gait = w.get_mut::<Gait>(guard).unwrap();
+            gait.outward = true;
+            gait.facing = side;
+            drop(gait);
+            sfx(w, "alarm", 1.0);
+            w.emit("haptic:medium");
+        }
         return;
     };
-    let tick = w.tick();
+    let haste = 1.0 + STORM_HASTE * (stands - 1) as f32;
+    let rally = RALLY_S / haste;
+    let speed = if storm.age < rally { 0.0 } else { STORM_SPEED * haste };
     let dt = w.dt() * pace(w);
+    w.resource_mut::<Run>().storm.as_mut().unwrap().age += dt;
     let goal = storm.side * STORM_X;
-    let mut arrived = false;
+    let (mut stormers, mut arrived) = (0, false);
     for (_, (pose, trooper)) in w.query::<(&mut Transform, &Trooper)>().iter() {
         let x = pose.position.x;
         if !trooper.landed || x * storm.side <= 0.0 {
             continue;
         }
-        pose.position.x += (goal - x).clamp(-RUN_SPEED * dt, RUN_SPEED * dt);
+        stormers += 1;
+        pose.position.x += (goal - x).clamp(-speed * dt, speed * dt);
         arrived |= (pose.position.x - goal).abs() < 0.01;
     }
-    if arrived && storm.planted.is_none() {
-        w.resource_mut::<Run>().storm.as_mut().unwrap().planted = Some(tick);
+    let charges: Vec<Entity> = w.query::<&Charge>().iter().map(|(e, _)| e).collect();
+    if stormers == 0 {
+        for e in charges.into_iter().chain(guards(w)) {
+            w.despawn(e);
+        }
+        let mut run = w.resource_mut::<Run>();
+        run.storm = None;
+        run.held = Some(storm.side);
+        drop(run);
+        sfx(w, "pickup", 1.0);
+        jolt(w, 0.3);
+        w.emit("haptic:heavy");
+        return;
+    }
+    // One who landed close waits as long as the line needs, so every stand of a
+    // Run gives the same time wherever its fourth came down.
+    let due = rally + (QUEUE_X - STORM_X) / (STORM_SPEED * haste);
+    if arrived && storm.age >= due && storm.planted.is_none() {
+        w.resource_mut::<Run>().storm.as_mut().unwrap().planted = Some(storm.age);
         w.spawn((
             Transform::at(storm.side * (STORM_X - 0.22), GROUND_Y + 0.12, 0.5),
             Mesh::sphere(0.08),
@@ -2023,24 +2525,45 @@ fn storm(w: &mut World) {
             Charge,
         ));
     }
-    let charges: Vec<Entity> = w.query::<&Charge>().iter().map(|(e, _)| e).collect();
     for &e in &charges {
         let on = (tick / ticks(0.15)) % 2 == 0;
         w.get_mut::<Material>(e).unwrap().emissive = if on { [5.0, 0.3, 0.3] } else { [0.4, 0.0, 0.0] };
     }
-    match (storm.planted, storm.blast) {
-        (Some(planted), None) if tick >= planted + ticks(PLANT_S) => {
-            for e in charges {
-                w.despawn(e);
-            }
-            w.resource_mut::<Run>().storm.as_mut().unwrap().blast = Some(tick);
-            explode(w, PIVOT, 1.8);
-            explode(w, Vec3::new(storm.side * 0.9, GROUND_Y + 0.4, 0.0), 1.1);
-            sfx(w, "blast", BOOM_HEADROOM);
-            w.emit("haptic:heavy");
+    if storm.planted.is_some_and(|planted| storm.age >= planted + PLANT_S) {
+        for e in charges.into_iter().chain(guards(w)) {
+            w.despawn(e);
         }
-        (_, Some(blast)) if tick >= blast + ticks(BLAST_S) => end_run(w),
-        _ => {}
+        explode(w, Vec3::new(storm.side * 0.9, GROUND_Y + 0.4, 0.0), 1.1);
+        bring_down(w, Cause::Storm);
+    }
+}
+
+fn guards(w: &World) -> Vec<Entity> {
+    w.query::<&Guard>().iter().map(|(e, _)| e).collect()
+}
+
+/// Blow the Turret up. The Run ends once the blast has played out; whatever
+/// strikes meanwhile changes nothing.
+fn bring_down(w: &mut World, cause: Cause) {
+    let tick = w.tick();
+    let mut run = w.resource_mut::<Run>();
+    if run.down.is_some() {
+        return;
+    }
+    run.down = Some(tick);
+    run.cause = cause;
+    drop(run);
+    jolt(w, 1.0);
+    explode(w, PIVOT, 1.8);
+    sfx(w, "blast", BOOM_HEADROOM);
+    w.emit("haptic:heavy");
+}
+
+/// End the Run once the Turret's fall has played out.
+fn fall(w: &mut World) {
+    let tick = w.tick();
+    if w.resource::<Run>().down.is_some_and(|at| tick >= at + ticks(DOWN_S)) {
+        end_run(w);
     }
 }
 
@@ -2063,6 +2586,7 @@ pub fn spawn_bomber(w: &mut World, from: f32) -> Entity {
             ..Sprite::new("jet.tex", [3.4, 0.9])
         },
         Daylit { strength: 0.6, haze: 0.0 },
+        Cover,
     ));
     w.spawn((
         Parent(bomber),
@@ -2085,7 +2609,9 @@ pub fn spawn_bomb(w: &mut World, at: Vec3, scale: f32) -> Entity {
         Transform::default(),
         Sprite::new("bomb.tex", [0.39 * scale, 1.4 * scale]),
         Daylit { strength: 0.7, haze: 0.0 },
+        Cover,
     ));
+    beacon(w, bomb, [0.0, 0.6 * scale], RED);
     w.spawn((
         Parent(bomb),
         Transform::at(0.0, 0.7 * scale, -0.05),
@@ -2155,10 +2681,7 @@ fn bombers(w: &mut World) {
         w.despawn(e);
     }
     if !hit.is_empty() {
-        explode(w, PIVOT, 1.8);
-        sfx(w, "blast", BOOM_HEADROOM);
-        w.emit("haptic:heavy");
-        end_run(w);
+        bring_down(w, Cause::Bomb);
     }
 }
 
@@ -2272,7 +2795,7 @@ fn open_crate(w: &mut World, bonus: Bonus) {
 fn shockwave(w: &mut World) {
     let tick = w.tick();
     let mut cleared: Vec<(Entity, Option<Foe>, u32)> = Vec::new();
-    cleared.extend(w.query::<&Heli>().iter().map(|(e, _)| (e, Some(Foe::Heli), 20)));
+    cleared.extend(w.query::<&Heli>().iter().map(|(e, h)| (e, Some(Foe::Heli), heli_points(h.armoured))));
     cleared.extend(w.query::<&Bomber>().iter().map(|(e, _)| (e, Some(Foe::Bomber), 50)));
     cleared.extend(w.query::<&Bomb>().iter().map(|(e, _)| (e, Some(Foe::Bomb), 40)));
     cleared.extend(w.query::<&Missile>().iter().map(|(e, m)| (e, Some(m.foe), m.points)));
@@ -2538,6 +3061,112 @@ fn warm_up(w: &mut World) {
             },
             Fx { until: ticks(1.0) },
         ));
+    }
+}
+
+/// Shake the view after a blast, dying away.
+fn shake(w: &mut World, on: bool) {
+    let run = w.resource::<Run>();
+    let age = (w.tick() - run.shaken_at) as f32 / Parashooter::HZ as f32;
+    let hard = if on { run.shaken * (1.0 - age / SHAKE_S).max(0.0) } else { 0.0 };
+    drop(run);
+    let shift = Vec2::new(math::sin(age * 71.0), math::sin(age * 97.0 + 1.0)) * (0.022 * hard * hard);
+    if w.require::<Camera>("camera").shift != shift {
+        w.require_mut::<Camera>("camera").shift = shift;
+    }
+}
+
+/// How dark the night's cover is at this tick, 0 to 1.
+pub fn darkness(tick: u64) -> f32 {
+    if tick < ticks(COVER_FROM_S) { 0.0 } else { day_at(tick).3 }
+}
+
+/// At night foes go dark, and a tracer or a blast near one lights it up. Their
+/// beacons and the parachutes' rims never go out.
+fn cover(w: &mut World) {
+    let t = w.tick() as f32 / Parashooter::HZ as f32;
+    for (_, (sprite, beacon)) in w.query::<(&mut Sprite, &Beacon)>().iter() {
+        // Danger blinks twice as fast and is larger, for eyes that cannot tell the colours.
+        let rate = if beacon.color == RED { 3.2 } else { 1.6 };
+        let on = (t * rate + beacon.phase * 0.3).fract() < 0.4;
+        let glow = if on { 1.0 } else { 0.12 };
+        sprite.color = Color([beacon.color[0] * glow, beacon.color[1] * glow, beacon.color[2] * glow, glow]);
+    }
+    let stars = darkness(w.tick());
+    if stars <= 0.0 {
+        return;
+    }
+    let mut lights: Vec<(Vec3, f32)> = w.query::<(&Transform, &Shot)>().iter().map(|(_, (p, _))| (p.position, SHOT_LIGHT)).collect();
+    lights.extend(w.query::<(&Transform, &Fireball)>().iter().map(|(_, (p, ball))| (p.position, FIRE_LIGHT * ball.size)));
+    let place = |e: Entity, parent: Option<Entity>| w.get::<Transform>(parent.unwrap_or(e)).map(|p| p.position);
+    let lit: Vec<(Entity, f32)> = w
+        .query::<&Cover>()
+        .iter()
+        .filter_map(|(e, _)| {
+            let at = place(e, w.get::<Parent>(e).map(|p| p.0))?;
+            let light = lights.iter().map(|(from, reach)| {
+                let near = (1.0 - (*from - at).truncate().length() / reach).max(0.0);
+                near * near
+            });
+            Some((e, light.sum::<f32>().min(1.0)))
+        })
+        .collect();
+    for (e, light) in lit {
+        let mut sprite = w.get_mut::<Sprite>(e).unwrap();
+        let dark = 1.0 - COVER * stars * (1.0 - light);
+        let warm = [0.9, 0.55, 0.2].map(|c| c * light * stars);
+        for (c, warm) in sprite.color.0.iter_mut().zip(warm) {
+            *c = *c * dark + warm;
+        }
+    }
+}
+
+/// Points rising from what was hit, warmer and larger as Combo grows.
+fn popup(w: &mut World, at: Vec3, points: u32, combo: u32) {
+    let tick = w.tick();
+    let text = format!("+{points}");
+    let grow = 1.0 + 0.07 * (combo - 1) as f32;
+    let heat = (combo - 1) as f32 / (COMBO_MAX - 1) as f32;
+    let color = mix([1.0, 1.0, 1.0, 1.0], [2.6, 1.3, 0.35, 1.0], heat);
+    let step = GLYPH[0] * 0.8 * grow;
+    // Whole on the narrowest phone, wherever the hit was.
+    let half = step * (text.len() - 1) as f32 / 2.0;
+    let x = at.x.clamp(-4.0 + half, 4.0 - half);
+    let y = (at.y + 0.5).min(VIEW_HEIGHT - 3.0);
+    for (i, glyph) in text.bytes().enumerate() {
+        let cell = if glyph == b'+' { 0 } else { u16::from(glyph - b'0') + 1 };
+        w.spawn((
+            Transform::at(x - half + step * i as f32, y, 0.8),
+            Sprite {
+                frame: [cell * GLYPH_CELL[0], 0, GLYPH_CELL[0], GLYPH_CELL[1]],
+                color: Color(color),
+                ..Sprite::new("digits.tex", [GLYPH[0] * grow, GLYPH[1] * grow])
+            },
+            Popup { born: tick, y },
+            Fx { until: tick + ticks(POPUP_S) },
+        ));
+    }
+}
+
+fn popups(w: &mut World) {
+    let tick = w.tick();
+    for (_, (pose, sprite, popup)) in w.query::<(&mut Transform, &mut Sprite, &Popup)>().iter() {
+        let t = (tick - popup.born) as f32 / ticks(POPUP_S) as f32;
+        pose.position.y = popup.y + 0.9 * (1.0 - (1.0 - t) * (1.0 - t));
+        sprite.color.0[3] = ((1.0 - t) * 2.5).min(1.0);
+    }
+}
+
+/// The ground glows red on a side one Landed short of a storm, and through it.
+fn danger(w: &mut World) {
+    let run = w.resource::<Run>();
+    let (left, right) = (run.left, run.right);
+    drop(run);
+    let pulse = 0.5 + 0.5 * math::sin(w.tick() as f32 * std::f32::consts::TAU / ticks(0.8) as f32);
+    for (_, (sprite, danger)) in w.query::<(&mut Sprite, &Danger)>().iter() {
+        let landed = if danger.0 < 0.0 { left } else { right };
+        let alpha = if landed + 1 >= STORM { 0.1 + 0.14 * pulse } else { 0.0 };
+        sprite.color = Color([1.6, 0.12, 0.1, alpha]);
     }
 }
 
