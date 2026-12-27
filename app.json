@@ -1,5 +1,6 @@
 {
-  "name": "Parashooter",
+  "name": "ParaShooter",
+  "id": "dev.nzxtua.parashooter",
   "game": {
     "assets": true,
     "data": {

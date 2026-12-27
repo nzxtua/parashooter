@@ -7,7 +7,7 @@ pub struct ParashooterData;
 
 impl DataSource for ParashooterData {
     fn app_id(&self) -> &str {
-        "com.exact.parashooter"
+        "dev.nzxtua.parashooter"
     }
 
     fn grants(&self) -> &str {
