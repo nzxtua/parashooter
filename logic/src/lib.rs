@@ -135,10 +135,10 @@ const LANE_SWAY: f32 = 0.2;
 /// them, and the shortest.
 const HELI_GAP_S: f32 = 1.9;
 const HELI_GAP_SHRINK: f32 = 0.85;
-const HELI_GAP_MIN_S: f32 = 1.0;
+const HELI_GAP_MIN_S: f32 = 1.3;
 /// Troopers a helicopter carries: one in the first Wave, this many more on
 /// average each Wave, up to `LOAD_MAX`.
-const LOAD_GROWTH: f32 = 0.5;
+const LOAD_GROWTH: f32 = 0.3;
 pub const LOAD_MAX: usize = 3;
 /// Armoured helicopters come from this Wave on, this often and this much
 /// oftener each Wave, and take this many hits.
